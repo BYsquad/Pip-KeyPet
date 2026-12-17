@@ -53,6 +53,8 @@ class PhoneCompanion : NotificationListenerService() {
         )
     }
 
+    private var lastVolume = -1
+    private var lastTrack: List<Any>? = null
     private val posted = mutableMapOf<String, Int>()
     private var nextId = 1
     private var incoming: Pair<Int, StatusBarNotification>? = null
@@ -70,11 +72,10 @@ class PhoneCompanion : NotificationListenerService() {
     private val refresh = object : Runnable {
         override fun run() {
             if (listener !== this@PhoneCompanion) return
-            if (PipService.state.value.phoneReady) {
-                updatePlayer()
-                sendVolume()
-            }
-            handler.postDelayed(this, 5_000)
+            if (!PipService.state.value.phoneReady) return
+            updatePlayer()
+            sendVolume()
+            handler.postDelayed(this, 15_000)
         }
     }
 
@@ -83,7 +84,6 @@ class PhoneCompanion : NotificationListenerService() {
         super.onListenerConnected()
         runCatching { sessions.addOnActiveSessionsChangedListener(mediaChanges, component, handler) }
         handler.removeCallbacks(refresh)
-        handler.post(refresh)
         sync()
     }
 
@@ -104,52 +104,66 @@ class PhoneCompanion : NotificationListenerService() {
     }
 
     internal fun resetLink() {
+        handler.removeCallbacks(refresh)
+        lastTrack = null
+        lastVolume = -1
         posted.clear()
         incoming = null
     }
 
     internal fun sync() {
         if (!PipService.state.value.phoneReady) return
-        runCatching { activeNotifications.orEmpty() }.getOrDefault(emptyArray())
-            .sortedByDescending { it.postTime }.take(8).asReversed().forEach { forward(it, quiet = true) }
+        lastTrack = null
+        lastVolume = -1
+        handler.removeCallbacks(refresh)
+        handler.postDelayed(refresh, 15_000)
+        runCatching { activeNotifications.orEmpty() }.onSuccess { active ->
+            val selected = active.asSequence().sortedByDescending { it.postTime }
+                .mapNotNull { item -> payload(item)?.let { item to it } }.take(8).toList()
+            val keys = selected.map { it.first.key }.toSet()
+            for (key in posted.keys.toList()) if (key !in keys) revoke(key)
+            incoming?.second?.key?.let { if (it !in keys) revoke(it) }
+            selected.asReversed().forEach { (item, content) -> forward(item, true, content) }
+        }
         updatePlayer()
         sendVolume()
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) = forward(sbn, quiet = false)
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (!PipService.state.value.phoneReady) return
+        val content = payload(sbn) ?: return revoke(sbn.key)
+        forward(sbn, false, content)
+    }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        posted.remove(sbn.key)?.let { uid -> PipService.active?.relay { packet(3, uid) } }
-        if (incoming?.second?.key == sbn.key) {
+    override fun onNotificationRemoved(sbn: StatusBarNotification) = revoke(sbn.key)
+
+    private fun revoke(key: String) {
+        posted.remove(key)?.let { uid -> PipService.active?.relay { packet(3, uid) } }
+        if (incoming?.second?.key == key) {
             incoming = null
             PipService.active?.relay { packet(6) }
         }
     }
 
+    private data class Content(val label: String, val title: String, val body: String)
+
     @Suppress("DEPRECATION")
-    private fun forward(sbn: StatusBarNotification, quiet: Boolean) {
-        if (sbn.packageName == packageName || !PipService.state.value.phoneReady) return
+    private fun payload(sbn: StatusBarNotification): Content? {
+        if (sbn.packageName == packageName) return null
         val notification = sbn.notification
         if (notification.visibility == Notification.VISIBILITY_SECRET ||
-            notification.flags and Notification.FLAG_LOCAL_ONLY != 0) return
-        val service = PipService.active ?: return
+            notification.flags and Notification.FLAG_LOCAL_ONLY != 0) return null
         if (notification.category == Notification.CATEGORY_CALL) {
             val extras = notification.extras
             if (extras.getInt(Notification.EXTRA_CALL_TYPE) == Notification.CallStyle.CALL_TYPE_INCOMING
                 && pending(extras, Notification.EXTRA_ANSWER_INTENT) != null
                 && pending(extras, Notification.EXTRA_DECLINE_INTENT) != null) {
-                val id = incoming?.takeIf { it.second.key == sbn.key }?.first ?: nextId++
-                incoming = id to sbn
-                val name = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "Входящий звонок"
-                service.relay { limit -> textFields(packet(5, id), limit, name to 64) }
-            } else if (incoming?.second?.key == sbn.key) {
-                incoming = null
-                service.relay { packet(6) }
+                return Content("", extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: "Входящий звонок", "")
             }
-            return
+            return null
         }
         if (!sbn.isClearable || notification.category in filtered ||
-            notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+            notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
         val label = runCatching {
             packageManager.getApplicationInfo(sbn.packageName, 0)
                 .loadLabel(packageManager).toString()
@@ -164,9 +178,22 @@ class PhoneCompanion : NotificationListenerService() {
                 original.getCharSequence(Notification.EXTRA_TEXT), original.getCharSequence(Notification.EXTRA_BIG_TEXT))
                 .joinToString(" ")
         )
-        if (containsSensitive || (title.isBlank() && body.isBlank())) return
+        return if (containsSensitive || (title.isBlank() && body.isBlank())) null else Content(label, title, body)
+    }
+
+    private fun forward(sbn: StatusBarNotification, quiet: Boolean, content: Content) {
+        val service = PipService.active ?: return
+        val (label, title, body) = content
+        if (sbn.notification.category == Notification.CATEGORY_CALL) {
+            if (sbn.key in posted) revoke(sbn.key)
+            val id = incoming?.takeIf { it.second.key == sbn.key }?.first ?: nextId++
+            incoming = id to sbn
+            service.relay { limit -> textFields(packet(5, id), limit, title to 64) }
+            return
+        }
+        if (incoming?.second?.key == sbn.key) revoke(sbn.key)
         val id = posted[sbn.key] ?: nextId++.also {
-            if (posted.size >= 64) posted.remove(posted.keys.first())
+            if (posted.size >= 64) revoke(posted.keys.first())
             posted[sbn.key] = it
         }
         val time = Instant.ofEpochMilli(sbn.postTime).atZone(ZoneId.systemDefault())
@@ -196,14 +223,25 @@ class PhoneCompanion : NotificationListenerService() {
         val metadata = controller?.metadata
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
         val service = PipService.active ?: return
+        if (!PipService.state.value.phoneReady) return
         if (title.isBlank()) {
+            if (lastTrack?.isEmpty() == true) return
+            lastTrack = emptyList()
             service.relay { packet(4) }
             return
         }
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
         val duration = (metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L).coerceIn(0, 86_400_000)
         val state = controller?.playbackState
-        val position = (state?.position ?: 0L).coerceIn(0, 86_400_000)
+        val signature = listOf(title, artist, duration, state?.position ?: 0L, state?.state ?: 0,
+            state?.lastPositionUpdateTime ?: 0L, state?.playbackSpeed ?: 0f)
+        if (lastTrack == signature) return
+        lastTrack = signature
+        val elapsed = if (state != null && state.state == PlaybackState.STATE_PLAYING &&
+            state.lastPositionUpdateTime > 0 && state.position >= 0)
+            ((android.os.SystemClock.elapsedRealtime() - state.lastPositionUpdateTime).coerceAtLeast(0) *
+                state.playbackSpeed).toLong() else 0L
+        val position = ((state?.position ?: 0L) + elapsed).coerceIn(0, if (duration > 0) duration else 86_400_000L)
         val header = packet(4, (duration / 1000).toInt(), (position / 1000).toInt()) +
             byteArrayOf(if (state?.state == PlaybackState.STATE_PLAYING) 1 else 0)
         service.relay { limit -> textFields(header, limit, title to 65, artist to 48) }
@@ -212,6 +250,8 @@ class PhoneCompanion : NotificationListenerService() {
     private fun sendVolume() {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val volume = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) * 100f / max).roundToInt()
+        if (volume == lastVolume || !PipService.state.value.phoneReady) return
+        lastVolume = volume
         PipService.active?.relay { byteArrayOf(8, volume.toByte()) }
     }
 

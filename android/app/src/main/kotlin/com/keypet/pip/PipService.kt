@@ -119,8 +119,10 @@ class PipService : Service() {
     private var reconnect: Job? = null
     private var search: Job? = null
     private var session: PipGatt? = null
-    private var batteryRows: MutableList<String>? = null
-    private var historyRows: MutableList<String>? = null
+    private var transfer: JournalTransfer? = null
+    private var watchdog: Job? = null
+    private var lastRow = 0L
+    private var downloading = false
     private var configReply: CompletableDeferred<JSONObject>? = null
     private var upgrading = false
     private val commands = Mutex()
@@ -166,17 +168,19 @@ class PipService : Service() {
         }
         when (intent?.action) {
             ACTION_STOP -> scope.launch {
-                if (!upgrading && mutable.value.phoneReady) runCatching { session?.sendPhone(byteArrayOf(9)) }
+                if (upgrading) return@launch
+                val unlinked = mutable.value.phoneReady && runCatching {
+                    checkNotNull(session).sendPhone(byteArrayOf(9))
+                }.isSuccess
                 prefs.edit().remove("address").apply()
                 reconnect?.cancel()
                 search?.cancel()
-                mutable.value = PanelState()
+                mutable.value = PanelState(message = if (unlinked) null else "Брелок не подтвердил отключение")
                 stopSelf()
             }
             ACTION_SCAN -> scan()
             ACTION_CONNECT -> intent.getStringExtra("address")?.takeIf(BluetoothAdapter::checkBluetoothAddress)?.let {
                 search?.cancel()
-                prefs.edit().putString("address", it).apply()
                 connect(it)
             }
             else -> savedAddress(this)?.let(::connect)
@@ -209,7 +213,9 @@ class PipService : Service() {
     }
 
     private fun scan() {
-        if (search?.isActive == true || reconnect?.isActive == true) return
+        if (search?.isActive == true || upgrading || downloading || mutable.value.linked) return
+        reconnect?.cancel()
+        mutable.update { it.copy(pairedAddress = null) }
         val scanner = adapter?.bluetoothLeScanner
         if (scanner == null) {
             connection("Включите Bluetooth на телефоне")
@@ -275,14 +281,16 @@ class PipService : Service() {
                     current = link
                     session = link
                     link.open()
+                    check(session === link)
+                    prefs.edit().putString("address", address).apply()
                     mutable.update { it.copy(linked = true, updateReady = link.hasCompanion) }
                     connection("Пип подключён")
                     sync = launch {
                         while (isActive) {
-                            if (!upgrading && (panelVisible || mutable.value.config == null)) {
+                            if (!upgrading && transfer == null && (panelVisible || mutable.value.config == null)) {
                                 try {
                                     commands.withLock {
-                                        if (!upgrading && session === link) readConfig(link)
+                                        if (!upgrading && transfer == null && session === link) readConfig(link)
                                     }
                                 } catch (_: TimeoutCancellationException) {
                                     link.close()
@@ -293,7 +301,7 @@ class PipService : Service() {
                                     if (!link.disconnected.isCompleted) report(e.message)
                                 }
                             }
-                            delay(2_500)
+                            delay(if (mutable.value.config == null) 3_000 else 15_000)
                         }
                     }
                     retry = 2_000L
@@ -340,8 +348,7 @@ class PipService : Service() {
                         PipRecorder.active?.stopSelf()
                         PhoneCompanion.listener?.resetLink()
                         configReply?.cancel()
-                        batteryRows = null
-                        historyRows = null
+                        finishTransfer()
                     }
                     current?.let { runCatching { it.close() } }
                 }
@@ -353,10 +360,14 @@ class PipService : Service() {
     }
 
     fun send(text: String) {
+        val link = session ?: return
         scope.launch {
             if (upgrading) return@launch
             try {
-                commands.withLock { checkNotNull(session) { "Сначала подключите Пипа" }.sendPanel(text) }
+                commands.withLock {
+                    check(session === link && !upgrading && mutable.value.linked) { "Соединение изменилось" }
+                    link.sendPanel(text)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
                 report(e.message ?: "Пип не подтвердил команду")
@@ -367,7 +378,7 @@ class PipService : Service() {
     private var settingsError: String? = null
 
     internal fun save(commandsToSend: List<String>, verify: (JSONObject) -> Boolean) {
-        if (upgrading || mutable.value.savingSettings) return
+        if (upgrading || transfer != null || mutable.value.savingSettings) return
         val link = session ?: return
         mutable.update { it.copy(savingSettings = true, message = null) }
         scope.launch {
@@ -408,18 +419,47 @@ class PipService : Service() {
 
     internal fun report(message: String?) { mutable.update { it.copy(message = message) } }
 
-    fun loadBattery() {
-        batteryRows = mutableListOf()
-        mutable.update { it.copy(batteryCsv = null) }
-        send("bat")
+    private fun finishTransfer(error: String? = null) {
+        watchdog?.cancel()
+        watchdog = null
+        transfer = null
+        if (error != null) report(error)
     }
 
+    private fun loadJournal(kind: String) {
+        val link = session ?: return
+        if (transfer != null || upgrading || mutable.value.savingSettings) return
+        if (mutable.value.config?.optInt("journal") != 1) {
+            report("Для проверенной выгрузки обновите прошивку до 1.1.3-rc.9 или новее")
+            return
+        }
+        val job = JournalTransfer(kind, kotlin.random.Random.nextInt(1, Int.MAX_VALUE))
+        transfer = job
+        if (kind == "B") mutable.update { it.copy(batteryCsv = null) }
+        lastRow = android.os.SystemClock.elapsedRealtime()
+        watchdog = scope.launch {
+            while (transfer === job) {
+                delay(1_000)
+                if (android.os.SystemClock.elapsedRealtime() - lastRow > 12_000)
+                    finishTransfer("Выгрузка прервалась, повторите запрос")
+            }
+        }
+        scope.launch {
+            try {
+                commands.withLock {
+                    if (session === link && transfer === job)
+                        link.sendPanel((if (kind == "B") "bat " else "hist ") + job.id)
+                }
+            } catch (e: Exception) {
+                if (transfer === job) finishTransfer("Не удалось запросить журнал")
+                if (e is CancellationException) throw e
+            }
+        }
+    }
+
+    fun loadBattery() = loadJournal("B")
     fun consumeBattery() { mutable.update { it.copy(batteryCsv = null) } }
-
-    fun loadHistory() {
-        historyRows = mutableListOf()
-        send("hist")
-    }
+    fun loadHistory() = loadJournal("H")
 
     fun loadDiagnostics() {
         mutable.update { it.copy(knobs = emptyList(), moods = emptyList()) }
@@ -438,7 +478,11 @@ class PipService : Service() {
             "@S" -> json(body)?.let { data -> mutable.update { it.copy(telemetry = data) } }
             "@T" -> json(body)?.let { data -> mutable.update { it.copy(tune = data) } }
             "@E" -> {
-                if (mutable.value.savingSettings) settingsError = body
+                if (body.startsWith("journal-")) finishTransfer()
+                if (mutable.value.savingSettings) {
+                    settingsError = body
+                    if (body.startsWith("config-")) configReply?.completeExceptionally(IllegalStateException(body))
+                }
                 else configReply?.completeExceptionally(IllegalStateException(body))
                 report("Пип отклонил команду: $body")
             }
@@ -452,26 +496,19 @@ class PipService : Service() {
                     current.copy(knobs = knobs)
                 }
             }
-            "@H" -> {
-                if (body == "end") {
-                    historyRows?.let { rows -> mutable.update { it.copy(history = rows.toList()) } }
-                    historyRows = null
-                } else historyRows?.add(body)
-            }
-            "@B" -> {
-                if (body == "end") {
-                    batteryRows?.let { rows ->
-                        val csv = "seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n" + rows.joinToString("\n") + "\n"
-                        mutable.update { it.copy(batteryCsv = csv) }
-                        report("Получено строк: " + rows.size)
-                    }
-                    batteryRows = null
-                } else {
-                    val row = body.split(' ').mapNotNull { it.toLongOrNull() }
-                    if (row.size == 6) {
-                        val mask = row[4]
-                        batteryRows?.add((row.take(4) + listOf(mask and 1, mask shr 1 and 1, mask shr 2 and 1, row[5])).joinToString(","))
-                    }
+            "@J", "@H", "@B" -> {
+                val job = transfer ?: return
+                try {
+                    if (job.accept(line)) {
+                        val rows = job.rows
+                        if (job.kind == "B") {
+                            val csv = "seq,uptime_s,mv,percent,charging,usb,eco,screen_lit_percent\n" + rows.joinToString("\n") + "\n"
+                            mutable.update { it.copy(batteryCsv = csv) }
+                        } else mutable.update { it.copy(history = rows.toList()) }
+                        finishTransfer("Получено строк: " + rows.size)
+                    } else lastRow = android.os.SystemClock.elapsedRealtime()
+                } catch (_: RuntimeException) {
+                    finishTransfer("Журнал неполный, повторите выгрузку")
                 }
             }
         }
@@ -492,6 +529,7 @@ class PipService : Service() {
                 current.sendPhone(make(minOf(current.payload, 182)))
             } catch (e: Exception) {
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
+                if (session === current) report("Ошибка передачи данных телефону")
             }
         }
     }
@@ -510,14 +548,16 @@ class PipService : Service() {
 
     internal fun updateFirmware(asset: PipReleases.Asset) {
         val link = session ?: return
-        if (!mutable.value.phoneReady || upgrading || mutable.value.savingSettings) return
-        upgrading = true
+        if (!mutable.value.phoneReady || downloading || upgrading || transfer != null || mutable.value.savingSettings) return
+        downloading = true
         mutable.update { it.copy(progress = 0, message = "Загружаем прошивку с GitHub") }
         scope.launch {
             var begun = false
             try {
+                val image = withContext(Dispatchers.IO) { asset.firmwareBytes() }
                 commands.withLock {
-                    val image = withContext(Dispatchers.IO) { asset.firmwareBytes() }
+                    check(session === link && mutable.value.phoneReady && transfer == null) { "Соединение изменилось" }
+                    upgrading = true
                     check(image.size >= 1024 && image[0].toInt() and 255 == 0xe9 && image[12] == 9.toByte() && image[13] == 0.toByte() &&
                         image.copyOfRange(80, 87).decodeToString() == "keypet\u0000") { "GitHub вернул неподходящий образ для ESP32‑S3" }
                     connection("Обновляем Пипа")
@@ -542,7 +582,10 @@ class PipService : Service() {
                 report(e.message ?: "Обновление прервалось")
                 if (session === link) connection("Пип подключён")
             } finally {
+                downloading = false
+                val reconcile = upgrading && session === link && mutable.value.progress != 100
                 upgrading = false
+                if (reconcile) PhoneCompanion.listener?.sync()
             }
         }
     }

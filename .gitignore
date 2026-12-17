@@ -12,4 +12,6 @@ private/
 .DS_Store
 pip video/
 firmware/build-release/
+/build-release/
 build-pub/
+__pycache__/

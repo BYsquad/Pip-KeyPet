@@ -9,8 +9,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal object PipReleases {
-    private const val REPO = "https://github.com/BYxarek/Pip-KeyPet"
-    private const val API = "https://api.github.com/repos/BYxarek/Pip-KeyPet/releases?per_page=60"
+    private const val REPO = "https://github.com/BYsquad/Pip-KeyPet"
+    private const val API = "https://api.github.com/repos/BYsquad/Pip-KeyPet/releases?per_page=60"
     private val tagPattern = Regex("v?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?")
     private val apkPattern = Regex("Pip-Android-[0-9]+[.][0-9]+(?:[.][0-9]+)?(?:-rc[.][0-9]+)?[.]apk")
     private val firmware = setOf("keypet-c.bin", "keypet.bin")

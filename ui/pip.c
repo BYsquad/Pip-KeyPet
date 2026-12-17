@@ -383,11 +383,15 @@ void pip_manual_sleep(void)
     pet_event(&s.pet, PET_SLEEP);
 }
 
+static bool was_down, candidate;
+static int taps;
+/* Losing a sample invalidates the gesture without inventing a finger-down transition. */
+void pip_cancel_taps(void) { candidate = false; taps = 0; }
+
 bool pip_sleep_touch(bool down, int x, int y)
 {
-    static bool was_down, candidate;
     static uint32_t pressed, first;
-    static int start_x, start_y, taps;
+    static int start_x, start_y;
     bool changed = down != was_down;
     was_down = down;
     if (!pip_touch_wake_only()) {
@@ -707,6 +711,12 @@ static void update(float dt)
             react(r, 3.0f, said[r]);
         }
     }
+    /* Keep timers above alive without running eye springs or speaking in the dark. */
+    if (s.dark) {
+        s.t += dt;
+        if (s.fx_shown != FX_NONE) effects(FX_NONE, 3.0f);
+        return;
+    }
     int mood = s.react_mood >= 0 ? s.react_mood : s.mood;
     if (mood != s.shown) {
         /* his own mood swings get a comment now and then, not every time */
@@ -861,8 +871,7 @@ static void update(float dt)
                                                  (uint8_t)(fminf(fmaxf(s.tint[1].x, 0), 1) * 255),
                                                  (uint8_t)(fminf(fmaxf(s.tint[2].x, 0), 1) * 255)));
     s.face.blush = fmaxf(s.blush.x, 0);
-    /* the screen is dark: no rain, no bobbing "?" - they would keep LVGL drawing for nobody */
-    effects(s.dark ? FX_NONE : m->fx, dt);
+    effects(m->fx, dt);
     bool sleeping = !s.dark && s.intro < 0 && mood == PIP_ASLEEP && s.open.x < 0.10f;
     s.sleep_fx = sleeping ? fmodf(s.sleep_fx + dt, 1.9f) : 0;
     const char *text = s.dark ? NULL : sleeping ? "Z" : m->text;

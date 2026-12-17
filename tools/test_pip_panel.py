@@ -34,6 +34,30 @@ class BatteryTest(unittest.TestCase):
 
 
 class ApiTest(unittest.TestCase):
+    def test_unplug_notifies_once_after_grace_period(self):
+        class Notifications:
+            sent = []
+            def emit(self, event):
+                self.sent.append(event)
+        push = Notifications()
+        board = Board(None, push, enabled=False)
+        board.offline_pending = True
+        board.reset_session()
+        board.check_offline()
+        board.check_offline()
+        self.assertEqual(push.sent, ["offline"])
+
+    def test_device_change_with_equal_cursor(self):
+        board = Board(None, None, enabled=False)
+        board.publish('@C {"first":"A"}')
+        old = board.events(0)
+        board.reset_session()
+        board.publish('@C {"first":"B"}')
+        new = board.events(old["cursor"], old["session"])
+        self.assertEqual(new["lines"], ['@C {"first":"B"}'])
+        with self.assertRaisesRegex(RuntimeError, "сменилось"):
+            board.send("bright 90", old["session"])
+
     def test_gate_static_manifest_and_authenticated_usb_api(self):
         with tempfile.TemporaryDirectory() as directory:
             push = Push(Path(directory) / "subscriptions.sqlite3")
@@ -52,6 +76,7 @@ class ApiTest(unittest.TestCase):
                     self.assertIn(b'src="./astryx/index.js"', response.read())
                 with urlopen(base + "/astryx/index.js") as response:
                     self.assertIn(b"javascript", response.headers["Content-Type"].encode())
+                    response.read()
                 with urlopen(base + "/astryx/shell.js") as response:
                     self.assertIn(b"./astryx/index.js", response.read())
                 with urlopen(base + "/manifest.webmanifest") as response:

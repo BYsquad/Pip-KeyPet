@@ -72,7 +72,15 @@ internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObjec
     var dialog by remember { mutableStateOf<PanelConfirmation?>(null) }
     val page = stack.last()
     val local = JSONObject(state.local.toMap())
-    val view = remember(snapshot, page, unlocked, local.toString()) { RustPanelEngine.render(snapshot, page, unlocked, local) }
+    val view = remember(snapshot, page, unlocked, local.toString()) {
+        val data = if (page == "diagnostics") snapshot else JSONObject().also { filtered ->
+            snapshot.keys().forEach { key ->
+                if (key != "history" && key != "moods" && key != "knobs" && key != "tune")
+                    filtered.put(key, snapshot.get(key))
+            }
+        }
+        RustPanelEngine.render(data, page, unlocked, local)
+    }
     val current = view.getString("page")
     val camera = current == "camera"
     val theme = view.getJSONObject("theme")

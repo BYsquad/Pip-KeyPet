@@ -42,7 +42,7 @@ export function Install() {
             <Section title="Компьютер" description="В Chrome или Edge выбери «Установить Пипа» в меню браузера. На Mac в Safari выбери «Файл» → «Добавить в Dock»."/>
             <Section title="iPhone и iPad" description="В Safari нажми «Поделиться» → «На экран Домой». Для связи с брелоком используй USB-шлюз."/>
             <Section title="Android" description="Приложение подключается к Пипу по Bluetooth. APK доступен в релизах GitHub.">
-              <Link href="https://github.com/BYxarek/Pip-KeyPet/releases">Открыть релизы</Link>
+              <Link href="https://github.com/BYsquad/Pip-KeyPet/releases">Открыть релизы</Link>
             </Section>
           </Grid>
         </VStack>
@@ -53,7 +53,7 @@ export function Install() {
       <section id="pip-public-guide" role="tabpanel" aria-label={guideTitle} hidden={page !== 'guide'}>
         {page === 'guide' && <Guide/>}
       </section>
-      <footer><Link href="https://github.com/BYxarek/Pip-KeyPet">Исходный код Pip KeyPet</Link></footer>
+      <footer><Link href="https://github.com/BYsquad/Pip-KeyPet">Исходный код Pip KeyPet</Link></footer>
     </Frame>
   </section>;
 }

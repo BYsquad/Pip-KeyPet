@@ -30,7 +30,7 @@ from zipfile import BadZipFile, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
-RELEASE_REPO = "BYxarek/Pip-KeyPet"
+RELEASE_REPO = "BYsquad/Pip-KeyPet"
 USB_ASSETS = {"keypet-c-usb.zip"}
 USB_PARTS = (
     (0, "bootloader/bootloader.bin", 0x8000),
@@ -260,6 +260,7 @@ class Board:
         self.sequence = 0
         self.session = secrets.token_hex(8)
         self.battery = Battery()
+        self.offline_pending = False
         self.last = 0.0
         self.online = False
         self.flash = {"running": False, "result": None}
@@ -282,13 +283,24 @@ class Board:
         ports = [port.device for port in self.list_ports() if (port.vid, port.pid) == (0x303A, 0x1001)]
         return ports[0] if len(ports) == 1 else None
 
-    def send(self, command):
+    def reset_session(self):
+        with self.lock:
+            self.online = False
+            self.latest.clear()
+            self.ring.clear()
+            self.session = secrets.token_hex(8)
+            self.sequence = 0
+            self.battery = Battery()
+
+    def send(self, command, session=None):
         if not isinstance(command, str) or not command or any(c in command for c in "\x00\r\n"):
             raise ValueError("Неверная команда")
         data = (command + "\n").encode()
         if len(data) > 280:
             raise ValueError("Команда длиннее 280 байт")
         with self.lock:
+            if session != self.session:
+                raise RuntimeError("Устройство сменилось, дождитесь новых настроек")
             if self.socket is None or self.flash["running"]:
                 raise RuntimeError("Пип не подключён к шлюзу")
             self.socket.write(data)
@@ -312,12 +324,15 @@ class Board:
             with self.lock:
                 self.last = time.monotonic()
                 self.online = True
+                self.offline_pending = False
                 event = self.battery.observe(percent, charging)
             if event:
                 self.push.emit(event)
 
-    def events(self, cursor):
+    def events(self, cursor, session=None):
         with self.lock:
+            if session is not None and session != self.session:
+                cursor = 0
             if not cursor or cursor > self.sequence or (self.ring and cursor < self.ring[0][0] - 1):
                 lines = [line for key, line in self.latest.items() if key != "@T"]
                 if "@T" in self.latest:
@@ -328,7 +343,8 @@ class Board:
 
     def check_offline(self):
         with self.lock:
-            if self.online and time.monotonic() - self.last > 12:
+            if (self.online or self.offline_pending) and time.monotonic() - self.last > 12:
+                self.offline_pending = False
                 self.online = False
                 if not self.flash["running"]:
                     self.push.emit("offline")
@@ -350,6 +366,7 @@ class Board:
                     if self.flash.get("writing"):
                         continue
                     link.open()
+                    self.reset_session()
                     self.socket = link
                     link.write(b"names\ntune\nconfig\n")
                 buffer = bytearray()
@@ -368,10 +385,13 @@ class Board:
                 with self.lock:
                     if self.socket is link:
                         self.socket = None
+                        if not self.flash.get("writing"):
+                            self.offline_pending |= self.online
+                            self.reset_session()
                     link.close()
             time.sleep(1)
 
-    def start_flash(self, release=None):
+    def start_flash(self, release=None, session=None):
         if not hasattr(self, "serial"):
             raise RuntimeError("USB-шлюз выключен")
         port = self.detect()
@@ -380,10 +400,12 @@ class Board:
         with self.lock:
             if self.flash["running"]:
                 raise RuntimeError("Запись уже идёт")
+            if session != self.session:
+                raise RuntimeError("Устройство сменилось")
             self.flash = {"running": True, "result": None}
-        threading.Thread(target=self.write_flash, args=(port, release), daemon=True).start()
+        threading.Thread(target=self.write_flash, args=(port, release, session), daemon=True).start()
 
-    def write_flash(self, port, release):
+    def write_flash(self, port, release, session):
         result = "error"
         message = None
         writing = False
@@ -394,6 +416,8 @@ class Board:
                 raw = (DOCS / "firmware/firmware.js").read_text(encoding="utf-8")
                 parts = json.loads(raw.split("window.PIP_FIRMWARE = ", 1)[1].strip().rstrip(";"))["parts"]
             with self.lock:
+                if session != self.session or self.detect() != port:
+                    raise RuntimeError("Устройство сменилось")
                 if self.socket:
                     try:
                         self.socket.write(b"update\n")
@@ -430,11 +454,7 @@ class Board:
         finally:
             with self.lock:
                 if writing:
-                    self.online = False
-                    self.latest.clear()
-                    self.ring.clear()
-                    self.session = secrets.token_hex(8)
-                    self.sequence = 0
+                    self.reset_session()
                 self.flash = {"running": False, "result": result, "error": message}
 
 
@@ -489,7 +509,8 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.reply({"vapid": push.vapid, "firebase": push.firebase})
             if route.path == "/api/events":
                 after = parse_qs(route.query).get("after", ["0"])[0]
-                return self.reply(board.events(int(after) if after.isascii() and after.isdecimal() and len(after) < 20 else 0))
+                return self.reply(board.events(int(after) if after.isascii() and after.isdecimal() and len(after) < 20 else 0,
+                                               parse_qs(route.query).get("session", [None])[0]))
             if route.path == "/api/flash":
                 return self.reply(board.flash)
             return self.reply({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
@@ -509,7 +530,7 @@ class Handler(SimpleHTTPRequestHandler):
                 raise ValueError("Ожидался JSON-объект")
             board, push = self.server.board, self.server.push
             if self.path == "/api/command":
-                board.send(data.get("command"))
+                board.send(data.get("command"), data.get("session"))
             elif self.path in {"/api/subscribe", "/api/unsubscribe"}:
                 push.change(data, self.path == "/api/unsubscribe")
             elif self.path == "/api/test":
@@ -523,7 +544,7 @@ class Handler(SimpleHTTPRequestHandler):
                 if data.get("confirm") is not True:
                     raise ValueError("Подтвердите обновление")
                 tag, asset = data.get("tag"), data.get("asset")
-                board.start_flash((tag, asset) if tag is not None or asset is not None else None)
+                board.start_flash((tag, asset) if tag is not None or asset is not None else None, data.get("session"))
             else:
                 return self.reply({"error": "Не найдено"}, HTTPStatus.NOT_FOUND)
             return self.reply({"ok": True})

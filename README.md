@@ -5,8 +5,8 @@
 
 *English below.*
 
-Для Android 12 и новее есть [приложение Pip](android/README.md). Для обновления уже установленной
-C-прошивки с поддержкой Android загрузите [keypet.bin](docs/firmware/keypet.bin).
+Для Android 12 и новее есть [приложение Pip](android/README.md). APK, образ для обновления по Bluetooth
+и комплект прошивки по USB доступны в [пререлизе 1.1.3-rc.9](https://github.com/BYsquad/Pip-KeyPet/releases/tag/v1.1.3-rc.9).
 Настройка USB-шлюза и уведомлений описана в [руководстве веб-панели](docs/pwa-guide.md).
 
 ## Что нужно
@@ -17,7 +17,7 @@ C-прошивки с поддержкой Android загрузите [keypet.bi
 
 ## Как прошить своего Пипа (3 шага)
 
-**Самый простой путь:** открой в Chrome или Edge **https://byxarek.github.io/Pip-KeyPet/**, подключи брелок
+**Самый простой путь:** открой в Chrome или Edge **https://bysquad.github.io/Pip-KeyPet/**, подключи брелок
 кабелем, установи Пипа как приложение и запусти со значка. Нажми «Подключить по USB», затем **«Прошивка»** → **«Прошить»**.
 Веб-панель устанавливает C-прошивку.
 
@@ -98,7 +98,7 @@ Remove-Item Env:KEYPET_PUBLIC
 ## English
 
 **Pip** is a pet living in a round keychain (Waveshare ESP32-S3-Touch-AMOLED-1.75C). Easiest: open
-**https://byxarek.github.io/Pip-KeyPet/** in Chrome or Edge. Offline: download this
+**https://bysquad.github.io/Pip-KeyPet/** in Chrome or Edge. Offline: download this
 repository as a ZIP, unzip, double-click `Pip-Windows.bat`, `Pip-Mac.command` or `Pip-Linux.sh`, plug the keychain in
 with a USB-C data cable, open **«Прошивка»** (Flash / update) and press **«Прошить»** (Flash), choosing
 **USB JTAG/serial**. Chrome or Edge is required (Web Serial). Settings — your badge name, your QR links, sleep timer,

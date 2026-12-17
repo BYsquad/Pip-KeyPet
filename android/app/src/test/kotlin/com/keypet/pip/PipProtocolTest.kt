@@ -11,6 +11,27 @@ import org.junit.runners.JUnit4
 
 @RunWith(JUnit4::class)
 class PipProtocolTest {
+    @Test fun journalRejectsShortOrCorruptedTransfers() {
+        val line = "@B 42 100 3800 75 5 80"
+        val hash = "$line\n".fold(2166136261L) { h, ch -> ((h xor ch.code.toLong()) * 16777619) and 0xffffffffL }
+        val end = "@J B 7 end $hash"
+        val j = JournalTransfer("B", 7)
+        assertEquals(false, j.accept("@J B 7 1"))
+        assertEquals(true, runCatching { j.accept(end) }.isFailure)
+        j.accept(line)
+        assertEquals(true, runCatching { j.accept("@J B 7 end 0") }.isFailure)
+        assertEquals(true, j.accept(end))
+        assertEquals("42,100,3800,75,1,0,1,80", j.rows.single())
+    }
+
+    @Test fun journalRequiresMatchingIdAndContinuousSequence() {
+        val j = JournalTransfer("B", 8)
+        assertEquals(true, runCatching { j.accept("@J B 9 2") }.isFailure)
+        j.accept("@J B 8 2")
+        j.accept("@B 10 100 3800 75 0 0")
+        assertEquals(true, runCatching { j.accept("@B 12 200 3800 75 0 0") }.isFailure)
+    }
+
     @Test fun parsesUtf8SplitByBluetoothPackets() {
         val lines = mutableListOf<String>()
         val parser = PanelLines { lines += it }

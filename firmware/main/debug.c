@@ -84,16 +84,17 @@ static int64_t demo_next;
 static profile_t *profile_buf;
 static QueueHandle_t ble_lines; /* commands from the BLE link, run here rather than in the BLE host task */
 
-static void put(const char *s) /* to USB, and to the page over Bluetooth when it is there */
+/* Session zero is USB. Only periodic status is broadcast. */
+static unsigned destination;
+static bool put(const char *s)
 {
-    if (usb_serial_jtag_is_connected()) {
-        flockfile(stdout);
-        clearerr(stdout);
-        fputs(s, stdout);
-        fflush(stdout);
-        funlockfile(stdout);
-    }
-    if (ble_debug_on()) ble_debug_send(s, (int)strlen(s));
+    if (destination) return ble_debug_send(destination, s, strlen(s));
+    if (!usb_serial_jtag_is_connected()) return false;
+    flockfile(stdout);
+    clearerr(stdout);
+    bool ok = fputs(s, stdout) >= 0 && fflush(stdout) == 0;
+    funlockfile(stdout);
+    return ok;
 }
 
 bool debug_line(const debug_line_t *line)
@@ -141,7 +142,9 @@ static void status(void)
              p->unseen, p->stride, (long long)(p->woke_at ? p->last - p->woke_at : -1), p->pool, p->hold,
              (long long)(p->hold >= 0 ? p->last - p->hold_since : 0), fw, fw_mood, fw_react);
     ui_unlock();
+    destination = 0;
     put(b);
+    if (ble_debug_on()) ble_debug_send(ble_debug_session(), b, strlen(b));
 }
 
 static void hist_add(void)
@@ -165,17 +168,65 @@ static void hist_add(void)
     }
 }
 
-static void hist_dump(void)
+/* One immutable snapshot, drained in short batches between commands. */
+static struct {
+    void *rows;
+    unsigned session, id, hash;
+    int count, index;
+    char kind;
+} dump;
+
+static void dump_stop(void)
 {
-    char b[96];
-    for (int k = 0; k < hist_n; k++) {
-        hist_t *h = &hist[(hist_at - hist_n + k + HIST_N) % HIST_N];
-        snprintf(b, sizeof b, "@H %ld %d %d %d %d %d %d %d %d %d %d\n", (long)h->t, h->mood, h->need[0], h->need[1], h->need[2],
-                 h->need[3], h->need[4], h->day, h->v, h->asleep, h->why);
-        put(b);
-        if (k % 32 == 31) vTaskDelay(1); /* let the USB drain */
+    free(dump.rows);
+    dump.rows = NULL;
+}
+
+static void dump_start(char kind, unsigned id)
+{
+    if (dump.rows) { put("@E journal-busy\n"); return; }
+    dump.kind = kind;
+    dump.session = destination;
+    dump.id = id;
+    dump.hash = 2166136261u;
+    dump.index = 0;
+    if (kind == 'B') dump.count = batlog_snapshot(&dump.rows);
+    else {
+        dump.count = hist_n;
+        dump.rows = heap_caps_malloc((hist_n + 1) * sizeof(hist_t), MALLOC_CAP_SPIRAM);
+        if (dump.rows) for (int k = 0; k < hist_n; k++)
+            ((hist_t *)dump.rows)[k] = hist[(hist_at - hist_n + k + HIST_N) % HIST_N];
     }
-    put("@H end\n");
+    if (!dump.rows) { put("@E journal-memory\n"); return; }
+    if (id) {
+        char header[64];
+        snprintf(header, sizeof header, "@J %c %u %d\n", kind, id, dump.count);
+        if (!put(header)) dump_stop();
+    }
+}
+
+static void dump_step(void)
+{
+    if (!dump.rows) return;
+    destination = dump.session;
+    char b[96];
+    for (int i = 0; i < 4 && dump.index < dump.count; i++, dump.index++) {
+        if (dump.kind == 'B') batlog_format(dump.rows, dump.index, b, sizeof b);
+        else {
+            const hist_t *h = (const hist_t *)dump.rows + dump.index;
+            snprintf(b, sizeof b, "@H %ld %d %d %d %d %d %d %d %d %d %d\n", (long)h->t, h->mood, h->need[0],
+                     h->need[1], h->need[2], h->need[3], h->need[4], h->day, h->v, h->asleep, h->why);
+        }
+        if (!put(b)) { dump_stop(); put("\n@E journal-send\n"); return; }
+        if (dump.id) for (const char *p = b; *p; ++p) dump.hash = (dump.hash ^ (unsigned char)*p) * 16777619u;
+    }
+    if (dump.index == dump.count) {
+        if (dump.id) snprintf(b, sizeof b, "@J %c %u end %u\n", dump.kind, dump.id, dump.hash);
+        else snprintf(b, sizeof b, "@%c end\n", dump.kind);
+        put(b);
+        dump_stop();
+    }
+    vTaskDelay(1);
 }
 
 static void names(void)
@@ -242,7 +293,7 @@ static void config(void)
     ui_lock();
     profile_t *snapshot = profile_buf;
     *snapshot = profile;
-    append(&b, "@C {\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
+    append(&b, "@C {\"journal\":1,\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
            esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(),
            pip_tap_wake(), theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
@@ -311,6 +362,8 @@ static void profile_command(char *line)
 
 static void command(debug_line_t *input)
 {
+    destination = input->session;
+    if (destination && (!ble_debug_on() || destination != ble_debug_session())) return;
     if (input->overflow) { put("@E command-size\n"); return; }
     char *line = input->text;
     if (!strncmp(line, "name ", 5) || !strncmp(line, "link ", 5)) {
@@ -324,12 +377,20 @@ static void command(debug_line_t *input)
     const char *c = arg[0];
     float a1 = n > 1 ? strtof(arg[1], NULL) : 0, a2 = n > 2 ? strtof(arg[2], NULL) : 0;
     pet_t *p = pip_pet();
-    if (!strcmp(c, "hist")) { hist_dump(); return; }
+    if (!strcmp(c, "hist") || !strcmp(c, "bat")) {
+        if (c[0] == 'b' && n > 1 && !strcmp(arg[1], "clear")) {
+            if (dump.rows) put("@E journal-busy\n");
+            else if (!batlog_clear()) put("@E battery-clear\n");
+            else put("@B end\n");
+        } else dump_start(c[0] == 'b' ? 'B' : 'H', n > 1 ? strtoul(arg[1], NULL, 10) : 0);
+        return;
+    }
+    if (!strcmp(c, "checkpoint")) { put(pet_checkpoint() ? "@P saved\n" : "@E pet-storage\n"); return; }
     if (!strcmp(c, "names")) { names(); return; }
     if (!strcmp(c, "tune")) { tune(); return; }
     if (!strcmp(c, "config")) { config(); return; }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
-    if (!strcmp(c, "bat")) { if (n > 1 && !strcmp(arg[1], "clear") && !batlog_clear()) put("@E battery-clear\n"); else batlog_dump(put); return; }
+
     bool tuning_changed = false;
     ui_lock();
     if (!strcmp(c, "mood") && n > 1) pip_set_mood((int)a1);
@@ -389,6 +450,7 @@ static void command(debug_line_t *input)
         (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "tapwake") || !strcmp(c, "bright") ||
                   !strcmp(c, "theme") || !strcmp(c, "privacy")))) && !settings_save())
         put("@E settings-storage\n");
+    if (!strcmp(c, "update") && !pet_checkpoint()) put("@E pet-storage\n");
     if (tuning_changed && !settings_tuning_save()) put("@E tuning-storage\n");
     if (!strcmp(c, "urge") || !strcmp(c, "pool") || !strcmp(c, "set")) tune();
 }
@@ -405,16 +467,20 @@ static void debug_task(void *arg)
     for (;;) {
         uint8_t buf[64];
         bool usb_connected = usb_serial_jtag_is_connected();
-        if (!usb_connected) usb = (debug_line_t){0};
+        if (!usb_connected) {
+            usb = (debug_line_t){0};
+            if (dump.rows && !dump.session) dump_stop();
+        }
         int r = usb_serial_jtag_read_bytes(buf, sizeof buf,
-                                         pdMS_TO_TICKS(usb_connected || ble_debug_on() ? 50 : 200));
+                                         dump.rows ? 0 : pdMS_TO_TICKS(usb_connected || ble_debug_on() ? 50 : 500));
         for (int i = 0; i < r; i++) {
             if (debug_line_byte(&usb, buf[i])) {
                 command(&usb);
                 usb.overflow = false;
             }
         }
-        while (xQueueReceive(ble_lines, &ble, 0)) command(&ble);
+        for (int i = 0; i < 8 && xQueueReceive(ble_lines, &ble, 0); ++i) command(&ble);
+        dump_step();
         int64_t now = esp_timer_get_time();
         if ((usb_connected || ble_debug_on()) && now >= next_status) next_status = now + 1000000, status();
         if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; hist_add(); }
@@ -432,4 +498,8 @@ void debug_usb_init(void)
     usb_serial_jtag_vfs_use_driver();
 }
 
-void debug_start(void) { xTaskCreate(debug_task, "debug", 4096, NULL, 3, NULL); }
+void debug_start(void)
+{
+    if (xTaskCreate(debug_task, "debug", 4608, NULL, 3, NULL) != pdPASS)
+        ESP_LOGE("debug", "No RAM for debug task");
+}

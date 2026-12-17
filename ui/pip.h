@@ -44,6 +44,7 @@ bool pip_manual_sleeping(void);
 void pip_set_tap_wake(bool on);
 bool pip_tap_wake(void);
 bool pip_touch_wake_only(void);
+void pip_cancel_taps(void);
 bool pip_sleep_touch(bool down, int x, int y); /* true when three taps wake Pip */
 void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
 int pip_display_level(void);               /* the panel: 0 off, 25 dimmed (about to sleep), 100 */

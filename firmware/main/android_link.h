@@ -10,6 +10,7 @@ bool android_link_keep_radio(void);
 void android_link_forget(void);
 uint16_t android_link_peer(void);
 void android_link_disconnected(uint16_t conn);
-bool android_link_command(int command, uint32_t uid);
+typedef enum { ANDROID_ABSENT, ANDROID_SENT, ANDROID_FAILED } android_delivery_t;
+android_delivery_t android_link_command(int command, uint32_t uid);
 extern uint16_t android_link_tx;
 int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctx, void *arg);

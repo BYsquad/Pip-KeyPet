@@ -118,7 +118,8 @@ fn home(s: &V) -> Vec<V> {
     let mut buttons = vec![];
     if flag(&s["paired"]) || connected {
         buttons.push(button("Отключить", act("disconnect"), !busy));
-    } else {
+    }
+    if !connected {
         let scanning = flag(&s["scanning"]);
         buttons.push(primary(
             if scanning {

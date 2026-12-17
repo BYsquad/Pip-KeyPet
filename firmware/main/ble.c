@@ -13,6 +13,8 @@
    neither notifications nor music is a computer too, and a computer once seen is known by its address.
    Everything the UI sees goes through phone.h, like the simulator's fake phone. */
 #include "board.h"
+#include <stdatomic.h>
+#include "pip.h"
 #include "android_link.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -703,7 +705,9 @@ static void host_cmd(int what, int dx, int dy) /* from the UI: the remote and th
 /* ---------- the debug link: tools/pipdebug.html in Chrome (Web Bluetooth), next to the iPhone ----------
    A second connection. Who is who: one that writes to the debug service within 4 s of connecting is the debug
    page; otherwise it is the phone (or the phone is already here, so it is the page). */
-static uint16_t dbg_conn = BLE_HS_CONN_HANDLE_NONE, pending = BLE_HS_CONN_HANDLE_NONE;
+static _Atomic uint16_t dbg_conn = BLE_HS_CONN_HANDLE_NONE;
+static atomic_uint dbg_generation = 1;
+static uint16_t pending = BLE_HS_CONN_HANDLE_NONE;
 static uint16_t pending2 = BLE_HS_CONN_HANDLE_NONE; /* came while the phone was here: the debug page or a computer */
 static int64_t since[8]; /* when each connection came (handles are small numbers), for the Bluetooth page */
 static struct ble_npl_callout claim;
@@ -802,6 +806,7 @@ static debug_line_t dbg_input;
 static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
     if (ctxt->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return 0;
+    if (ble_debug_on() && conn != dbg_conn) return BLE_ATT_ERR_INSUFFICIENT_RES;
     if (conn == pending) ble_npl_callout_stop(&claim), pending = BLE_HS_CONN_HANDLE_NONE;
     if (conn == pending2) pending2 = BLE_HS_CONN_HANDLE_NONE;
     if (dbg_conn != conn) {
@@ -818,6 +823,7 @@ static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
     }
     for (int i = 0; i < n; i++) {
         if (debug_line_byte(&dbg_input, d[i])) {
+            dbg_input.session = ble_debug_session();
             bool queued = debug_line(&dbg_input);
             dbg_input.overflow = false;
             if (!queued) return BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -828,21 +834,25 @@ static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 
 bool ble_debug_on(void) { return dbg_conn != BLE_HS_CONN_HANDLE_NONE; }
 
-void ble_debug_send(const char *s, int n) /* notifications as big as the link allows; waits when the buffers are full */
+unsigned ble_debug_session(void) { return atomic_load(&dbg_generation); }
+
+bool ble_debug_send(unsigned session, const char *s, int n) /* notifications as big as the link allows; waits when the buffers are full */
 {
     uint16_t c = dbg_conn;
-    if (c == BLE_HS_CONN_HANDLE_NONE) return;
+    if (c == BLE_HS_CONN_HANDLE_NONE || session != ble_debug_session()) return false;
     int mtu = ble_att_mtu(c) - 3;
     if (mtu < 20) mtu = 20;
     int64_t deadline = esp_timer_get_time() + 500000;
-    for (int at = 0; at < n && c == dbg_conn && esp_timer_get_time() < deadline;) {
+    int at = 0;
+    while (at < n && c == dbg_conn && session == ble_debug_session() && esp_timer_get_time() < deadline) {
         int k = n - at < mtu ? n - at : mtu;
         struct os_mbuf *om = ble_hs_mbuf_from_flat(s + at, (uint16_t)k);
         int rc = om ? ble_gatts_notify_custom(c, dbg_tx, om) : BLE_HS_ENOMEM;
         if (rc == BLE_HS_ENOMEM || rc == BLE_HS_EBUSY) { vTaskDelay(pdMS_TO_TICKS(5)); continue; }
-        if (rc) return; /* gone */
+        if (rc) return false;
         at += k;
     }
+    return at == n;
 }
 
 /* ---------- GAP ---------- */
@@ -867,6 +877,7 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         android_link_disconnected(e->disconnect.conn.conn_handle);
         if (e->disconnect.conn.conn_handle == dbg_conn) {
             dbg_conn = BLE_HS_CONN_HANDLE_NONE;
+            atomic_fetch_add(&dbg_generation, 1);
             dbg_input = (debug_line_t){0};
             ESP_LOGI(TAG, "debug page left");
         }
@@ -1001,7 +1012,7 @@ void ble_quiet(bool q)
     quiet = q;
     if (!q) { advertise(); ESP_LOGI(TAG, "awake: advertising again"); return; }
     ble_gap_adv_stop();
-    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2}; /* the iPhone reconnects by itself when we are back */
+    const uint16_t cs[] = {b.conn, host_conn, dbg_conn, pending, pending2, android_link_peer()}; /* the iPhone reconnects by itself when we are back */
     for (unsigned i = 0; i < sizeof cs / sizeof cs[0]; i++)
         if (cs[i] != BLE_HS_CONN_HANDLE_NONE) ble_gap_terminate(cs[i], BLE_ERR_REM_USER_CONN_TERM);
     ESP_LOGI(TAG, "asleep: Bluetooth off the air");
@@ -1071,7 +1082,12 @@ void ble_phone_poll(void)
 
 static void phone_command(int cmd, uint32_t uid)
 {
-    if (!android_link_command(cmd, uid)) command(cmd, uid);
+    android_delivery_t result = android_link_command(cmd, uid);
+    if (result == ANDROID_ABSENT) command(cmd, uid);
+    if (result == ANDROID_FAILED) {
+        ESP_LOGW(TAG, "Android command %d not queued", cmd);
+        phone_send_failed();
+    }
 }
 
 void ble_start(void)

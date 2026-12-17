@@ -44,26 +44,21 @@ void android_link_init(void)
 {
     events = xQueueCreate(24, sizeof(phone_event_t));
     clock_event = xQueueCreate(1, sizeof(phone_event_t));
-    nvs_handle_t settings;
-    uint8_t enabled = 0;
-    if (nvs_open("keypet", NVS_READONLY, &settings) == ESP_OK) {
-        nvs_get_u8(settings, "android", &enabled);
-        nvs_close(settings);
-    }
-    atomic_store(&background, enabled != 0);
+    // Background reconnect is a lease, never a permanent override of eco mode.
 }
 
+static atomic_uint reconnect_until;
 static void keep_radio(bool enabled)
 {
-    if (atomic_exchange(&background, enabled) == enabled) return;
-    nvs_handle_t settings;
-    if (nvs_open("keypet", NVS_READWRITE, &settings) == ESP_OK) {
-        if (nvs_set_u8(settings, "android", enabled) == ESP_OK) nvs_commit(settings);
-        nvs_close(settings);
-    }
+    atomic_store(&background, enabled);
+    atomic_store(&reconnect_until, enabled ? (unsigned)(esp_timer_get_time() / 1000000) + 120 : 0);
 }
 
-bool android_link_keep_radio(void) { return atomic_load(&background); }
+bool android_link_keep_radio(void)
+{
+    return android_link_active() || (atomic_load(&background) &&
+        (int32_t)(atomic_load(&reconnect_until) - (unsigned)(esp_timer_get_time() / 1000000)) > 0);
+}
 void android_link_forget(void) { keep_radio(false); }
 uint16_t android_link_peer(void) { return atomic_load(&peer); }
 bool android_link_active(void) { return android_link_peer() != BLE_HS_CONN_HANDLE_NONE; }
@@ -77,6 +72,7 @@ static void abort_update(void)
 void android_link_disconnected(uint16_t conn)
 {
     if (conn != android_link_peer()) return;
+    if (atomic_load(&background)) keep_radio(true);
     atomic_store(&peer, BLE_HS_CONN_HANDLE_NONE);
     atomic_fetch_add(&generation, 1);
     abort_update();
@@ -111,7 +107,7 @@ static int update(const uint8_t *p, uint16_t n)
         esp_app_desc_t desc;
         if (esp_ota_end(ota) != ESP_OK || esp_ota_get_partition_description(image, &desc) != ESP_OK
             || strncmp(desc.project_name, "keypet", sizeof(desc.project_name)) != 0
-            || esp_ota_set_boot_partition(image) != ESP_OK) break;
+            || !pet_checkpoint() || esp_ota_set_boot_partition(image) != ESP_OK) break;
         atomic_store(&reboot_pending, 1);
         return 0;
     case OTA_ABORT:
@@ -157,15 +153,14 @@ int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     return xQueueSend(events, &event, 0) == pdTRUE ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
-bool android_link_command(int command, uint32_t uid)
+android_delivery_t android_link_command(int command, uint32_t uid)
 {
     uint16_t conn = android_link_peer();
     if (conn == BLE_HS_CONN_HANDLE_NONE ||
-        (command > PHONE_SHUTTER && command != PHONE_CAMERA_LENS && command != PHONE_RECORDER)) return false;
+        (command > PHONE_SHUTTER && command != PHONE_CAMERA_LENS && command != PHONE_RECORDER)) return ANDROID_ABSENT;
     uint8_t result[] = {command, uid, uid >> 8, uid >> 16, uid >> 24};
     struct os_mbuf *packet = ble_hs_mbuf_from_flat(result, sizeof result);
-    if (packet) ble_gatts_notify_custom(conn, android_link_tx, packet);
-    return true;
+    return packet && ble_gatts_notify_custom(conn, android_link_tx, packet) == 0 ? ANDROID_SENT : ANDROID_FAILED;
 }
 
 /* Phone packets use bounded, zero-terminated UTF-8 fields. */

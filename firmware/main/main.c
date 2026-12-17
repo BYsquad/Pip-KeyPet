@@ -6,6 +6,7 @@
 #include "esp_lcd_co5300.h"
 #include "esp_lcd_panel_ops.h"
 #include "driver/gpio.h"
+#include "driver/usb_serial_jtag.h"
 #include "driver/i2c_master.h"
 #include "esp_log.h"
 #include "esp_partition.h"
@@ -186,12 +187,16 @@ static void settings_load(void)
     settings_saved = settings_snapshot();
 }
 
-static void pet_save(const pet_t *state)
+bool pet_checkpoint(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("keypet", NVS_READWRITE, &h) != ESP_OK) return;
-    if (nvs_set_blob(h, "pet", state, sizeof *state) == ESP_OK) nvs_commit(h);
-    nvs_close(h);
+    xSemaphoreTake(settings_mutex, portMAX_DELAY);
+    ui_lock();
+    size_t size;
+    pet_t state = *(const pet_t *)pip_pet_state(&size);
+    ui_unlock();
+    bool ok = storage_write("pet", &state, sizeof state);
+    xSemaphoreGive(settings_mutex);
+    return ok;
 }
 
 /* QMI8658 accelerometer. ponytail: register setup from the datasheet, untested until the board arrives */
@@ -335,6 +340,12 @@ static void bat_push(const void *data, void *arg)
     (void)arg;
     batrow_t row;
     memcpy(&row, data, sizeof row);
+    /* The legacy area survives after the journal wraps. Never prepend its
+       stale records to a later, non-contiguous sequence in the live view. */
+    if (bat_n && row.seq != batlog_seq) {
+        ESP_LOGW(TAG, "battery journal gap at %lu, keeping latest run", (unsigned long)row.seq);
+        bat_n = 0;
+    }
     bat_rows[bat_at] = row;
     bat_at = (bat_at + 1) % BATLOG_SLOTS;
     if (bat_n < BATLOG_SLOTS) bat_n++;
@@ -378,23 +389,23 @@ static void batlog_put(int lit_pct, bool eco)
     if (err != ESP_OK) ESP_LOGW(TAG, "battery log write: %s", esp_err_to_name(err));
 }
 
-void batlog_dump(void (*out)(const char *))
+int batlog_snapshot(void **rows)
 {
     batrow_t *snapshot = heap_caps_malloc(BATLOG_SLOTS * sizeof *snapshot, MALLOC_CAP_SPIRAM);
-    if (!snapshot) { out("@E battery-memory\n"); return; }
+    if (!snapshot) return -1;
     xSemaphoreTake(batlog_mutex, portMAX_DELAY);
     int n = bat_n;
     for (int k = 0; k < n; k++) snapshot[k] = bat_rows[(bat_at - n + k + BATLOG_SLOTS) % BATLOG_SLOTS];
     xSemaphoreGive(batlog_mutex);
-    for (int k = 0; k < n; k++) {
-        char b[64];
-        const batrow_t *r = &snapshot[k];
-        snprintf(b, sizeof b, "@B %lu %lu %u %u %u %u\n", (unsigned long)r->seq, (unsigned long)r->up_s, r->mv, r->pct, r->flags, r->lit);
-        out(b);
-        if (k % 32 == 31) vTaskDelay(1);
-    }
-    free(snapshot);
-    out("@B end\n");
+    *rows = snapshot;
+    return n;
+}
+
+void batlog_format(const void *rows, int index, char *line, size_t cap)
+{
+    const batrow_t *r = (const batrow_t *)rows + index;
+    snprintf(line, cap, "@B %lu %lu %u %u %u %u\n", (unsigned long)r->seq, (unsigned long)r->up_s,
+             r->mv, r->pct, r->flags, r->lit);
 }
 
 bool batlog_clear(void)
@@ -430,10 +441,11 @@ static void pm_start(void)
 }
 
 /* light sleep isolates every pin (an S3 workaround, not optional); these must hold through it: the panel's and the
-   touch's resets (floating, they reset the chips), the panel's select, the amplifier, the I2C pull-ups, the bottom key */
+   touch's resets (floating, they reset the chips), the panel's select, the amplifier, I2C and the wake inputs */
 static void pm_keep_pins(void)
 {
-    const gpio_num_t keep[] = {BSP_LCD_RST, BSP_LCD_TOUCH_RST, BSP_LCD_CS, BSP_POWER_AMP_IO, BSP_I2C_SCL, BSP_I2C_SDA, BOOT_GPIO};
+    const gpio_num_t keep[] = {BSP_LCD_RST, BSP_LCD_TOUCH_RST, BSP_LCD_CS, BSP_POWER_AMP_IO,
+                              BSP_I2C_SCL, BSP_I2C_SDA, BOOT_GPIO, BSP_LCD_TOUCH_INT};
     for (int k = 0; k < sizeof keep / sizeof keep[0]; k++) gpio_sleep_sel_dis(keep[k]);
 }
 
@@ -471,15 +483,14 @@ static void sensors_task(void *arg)
                         .intr_type = GPIO_INTR_LOW_LEVEL};
     ESP_ERROR_CHECK(gpio_config(&io));
     ESP_ERROR_CHECK(gpio_wakeup_enable(BOOT_GPIO, GPIO_INTR_LOW_LEVEL));
-    ESP_ERROR_CHECK(esp_sleep_enable_gpio_wakeup());
     ESP_ERROR_CHECK(gpio_isr_handler_add(BOOT_GPIO, boot_press_isr, xTaskGetCurrentTaskHandle()));
     int64_t last = esp_timer_get_time(), last_log = last, last_save = last;
-    int64_t last_boot_press = 0;
+    int64_t last_boot_press = 0, retry_save = 0;
     int boot_prev = 1;
     float mic_peak = 0;
     for (;;) {
         int level = panel_want;
-        int poll_ms = level ? 20 : touch_wake_only || eco ? 100 : 50;
+        int poll_ms = level ? 20 : touch_wake_only ? 200 : eco ? 100 : 50;
         bool boot_irq = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(poll_ms)) != 0;
         int64_t now = esp_timer_get_time();
         float dt = (now - last) / 1e6f, a[3], g[3];
@@ -499,9 +510,6 @@ static void sensors_task(void *arg)
             last_bat = now;
             battery = pmu_battery();
         }
-        bool save = now - last_save >= SAVE_EVERY_S * 1000000LL;
-        pet_t snapshot;
-
         ui_lock();
         ble_phone_poll();
         static bool real_time;
@@ -517,11 +525,6 @@ static void sensors_task(void *arg)
         }
         if (mic_db() > mic_peak) mic_peak = mic_db();
         shell_time(pet_clock(), tz_min);
-        if (save) {
-            size_t n;
-            snapshot = *(const pet_t *)pip_pet_state(&n);
-            last_save = now;
-        }
         /* the bottom key is GPIO 0; the top one reaches us as the AXP2101's short-press interrupt
            (a long press is the PMU's own power off) */
         if (boot_pressed) shell_button(PIP_BTN_BOOT);
@@ -553,10 +556,13 @@ static void sensors_task(void *arg)
         }
         if (!next_level && level) pm_lit(false);
         if (imu && next_imu != imu_mode && qmi_write(QMI_CTRL7, next_imu) == ESP_OK) imu_mode = next_imu;
-        if (save) pet_save(&snapshot);
+        if (now - last_save >= SAVE_EVERY_S * 1000000LL && now >= retry_save) {
+            if (pet_checkpoint()) last_save = now;
+            else retry_save = now + 15000000;
+        }
         /* Local controls can move continuously (the timer arc). Coalesce their writes. */
         static int64_t last_settings;
-        if (now - last_settings >= 500000) {
+        if (now - last_settings >= (next_level ? 500000 : 5000000)) {
             last_settings = now;
             settings_save();
         }
@@ -566,7 +572,10 @@ static void sensors_task(void *arg)
             lit_us = 0;
         }
 
-        if (now - last_log > 5000000) {
+        if (now - last_log > 5000000 && !next_level && !usb_serial_jtag_is_connected() && !ble_debug_on()) {
+            last_log = now;
+            atomic_store(&frames_sent, 0);
+        } else if (now - last_log > 5000000) {
             perf_log(screen, now - last_log,
                      lvgl_handle ? uxTaskGetStackHighWaterMark(lvgl_handle) : 0,
                      audio_handle ? uxTaskGetStackHighWaterMark(audio_handle) : 0,
@@ -645,6 +654,8 @@ static void audio_task(void *arg)
     esp_codec_dev_handle_t spk = bsp_audio_codec_speaker_init();
     if (!spk) {
         ESP_LOGW(TAG, "speaker init failed");
+        if (xTaskCreate(mic_task, "mic", 3072, NULL, 4, &mic_handle) != pdPASS)
+            ESP_LOGW(TAG, "Microphone task unavailable");
         audio_handle = NULL;
         vTaskDelete(NULL);
         return;
@@ -652,7 +663,8 @@ static void audio_task(void *arg)
     esp_codec_dev_sample_info_t fs = {.sample_rate = AUDIO_RATE, .channel = 1, .bits_per_sample = 16};
     bool open = esp_codec_dev_open(spk, &fs) == ESP_CODEC_DEV_OK;
     if (open) esp_codec_dev_set_out_vol(spk, 70);
-    xTaskCreate(mic_task, "mic", 3072, NULL, 4, &mic_handle);
+    if (xTaskCreate(mic_task, "mic", 3072, NULL, 4, &mic_handle) != pdPASS)
+        ESP_LOGW(TAG, "Microphone task unavailable");
     static int16_t buf[256];
     for (;;) {
         if (!voice_busy()) {
@@ -687,6 +699,8 @@ static esp_lcd_panel_handle_t lcd_panel;
 static esp_lcd_touch_handle_t lcd_touch;
 static SemaphoreHandle_t te_sem, chunk_free, ui_mutex, flushed;
 static uint8_t *chunk_buf[2]; /* internal DMA buffers the rows go out through, allocated once */
+static lv_area_t partial[4];
+static unsigned partial_count, windows;
 static lv_area_t box, dirty = {LCD_W, LCD_H, -1, -1}; /* the rows to send, the rows changed so far */
 static const uint8_t *frame;
 static uint32_t frame_stride;
@@ -791,6 +805,9 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
        when the frame is complete, hand them to the panel task; LVGL may not draw into the frame again until they
        are out (flush_ready comes from there), but the face can render the next frame meanwhile. */
     dirty_pixels += lv_area_get_size(a);
+    if (partial_count < 4)
+        partial[partial_count] = (lv_area_t){a->x1 & ~1, a->y1 & ~1, a->x2 | 1, a->y2 | 1};
+    partial_count++;
     if (a->x1 < dirty.x1) dirty.x1 = a->x1;
     if (a->x2 > dirty.x2) dirty.x2 = a->x2;
     if (a->y1 < dirty.y1) dirty.y1 = a->y1;
@@ -801,6 +818,13 @@ static void flush_cb(lv_display_t *d, const lv_area_t *a, uint8_t *px)
     if (box.x2 >= LCD_W) box.x2 = LCD_W - 1;
     if (box.y2 >= LCD_H) box.y2 = LCD_H - 1;
     dirty = (lv_area_t){LCD_W, LCD_H, -1, -1};
+    windows = 0;
+    if (partial_count > 1 && partial_count <= 4) {
+        uint32_t pixels = 0;
+        for (unsigned i = 0; i < partial_count; i++) pixels += lv_area_get_size(&partial[i]);
+        if (pixels + 4096 * partial_count < lv_area_get_size(&box)) windows = partial_count;
+    }
+    partial_count = 0;
     frame = px;
     frame_pixels = dirty_pixels;
     dirty_pixels = 0;
@@ -898,9 +922,15 @@ static void panel_task(void *arg)
         bool te = xSemaphoreTake(te_sem, pdMS_TO_TICKS(25)) == pdTRUE;
         int64_t t1 = esp_timer_get_time();
         lv_area_t r = box;
-        esp_err_t err = rows_out(&r, frame);
+        esp_err_t err = ESP_OK;
+        uint32_t pixels = 0;
+        for (unsigned i = 0; i < (windows ? windows : 1); i++) {
+            const lv_area_t *area = windows ? &partial[i] : &r;
+            err = rows_out(area, frame);
+            if (err != ESP_OK) break;
+            pixels += lv_area_get_size(area);
+        }
         int64_t t2 = esp_timer_get_time();
-        uint32_t pixels = lv_area_get_size(&r);
         portENTER_CRITICAL(&stats_mux);
         if (!perf.scene || strcmp(perf.scene, frame_screen)) {
             perf.scene = frame_screen;
@@ -956,20 +986,43 @@ static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
 #endif
     esp_lcd_touch_point_data_t p = {0};
     uint8_t n = 0;
-    esp_err_t read = esp_lcd_touch_read_data(lcd_touch);
-    esp_lcd_touch_get_data(lcd_touch, &p, &n, 1);
+    static uint32_t last_ok;
+    static lv_indev_data_t previous;
+    if (esp_lcd_touch_read_data(lcd_touch) != ESP_OK ||
+        esp_lcd_touch_get_data(lcd_touch, &p, &n, 1) != ESP_OK) {
+        data->point = previous.point;
+        bool timed_out = lv_tick_elaps(last_ok) >= 120;
+        data->state = timed_out ? LV_INDEV_STATE_RELEASED : previous.state;
+        if (timed_out) pip_cancel_taps();
+        return;
+    }
+    last_ok = lv_tick_get();
     if (n) data->point.x = p.x, data->point.y = p.y;
-    data->state = read != ESP_FAIL && shell_touch_pressed(n > 0, p.x, p.y)
+    data->state = shell_touch_pressed(n > 0, p.x, p.y)
         ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    previous = *data;
 }
 
 static uint32_t tick_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void IRAM_ATTR touch_isr(void *arg)
+{
+    gpio_intr_disable(BSP_LCD_TOUCH_INT);
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR((TaskHandle_t)arg, &woken);
+    if (woken) portYIELD_FROM_ISR();
+}
 
 static void lvgl_task(void *arg)
 {
     lv_display_t *display = lv_display_get_default();
     lv_timer_t *refresh = lv_display_get_refr_timer(display);
+    lv_timer_t *touch_timer = lv_indev_get_read_timer(lv_indev_get_next(NULL));
+    ESP_ERROR_CHECK(gpio_wakeup_enable(BSP_LCD_TOUCH_INT, GPIO_INTR_LOW_LEVEL));
+    ESP_ERROR_CHECK(esp_sleep_enable_gpio_wakeup());
+    ESP_ERROR_CHECK(gpio_isr_handler_add(BSP_LCD_TOUCH_INT, touch_isr, xTaskGetCurrentTaskHandle()));
     bool refresh_enabled = true;
+    bool touch_irq = false, touch_irq_masked = false;
     for (;;) {
         ui_lock();
         bool lit = panel_lit > 0;
@@ -981,12 +1034,18 @@ static void lvgl_task(void *arg)
             else lv_timer_pause(refresh);
         }
         if (lit && atomic_exchange(&panel_retry, false)) lv_obj_invalidate(lv_screen_active());
+        if (!lit && touch_irq) lv_timer_ready(touch_timer);
         uint32_t wait = lv_timer_handler();
         ui_unlock();
-        /* Poll fast enough to see the releases between wake taps. */
+        touch_irq_masked |= touch_irq;
+        if (touch_irq_masked && gpio_get_level(BSP_LCD_TOUCH_INT)) {
+            touch_irq_masked = false;
+            gpio_intr_enable(BSP_LCD_TOUCH_INT);
+        }
+        /* Periodic reads also catch releases and retry after a missed interrupt. */
         uint32_t cap = lit ? 10 : 30;
         if (!lit) wait = cap;
-        vTaskDelay(pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait));
+        touch_irq = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait < 1 ? 1 : wait > cap ? cap : wait)) != 0;
     }
 }
 
@@ -1126,19 +1185,21 @@ void app_main(void)
     debug_usb_init();
     pm_start();
     esp_err_t err = nvs_flash_init();
-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "NVS unavailable (%s). Data preserved. Recover with compatible firmware.", esp_err_to_name(err));
+        return;
     }
 
     settings_mutex = xSemaphoreCreateMutex();
     configASSERT(settings_mutex);
     face_done = xSemaphoreCreateBinary();
     /* on the core LVGL is not pinned to; same priority so it gets the CPU as soon as a band is ready */
-    xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1);
-    face_parallel = face_two_cores;
-    xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0);
-    face_start = face_start_bg;
+    if (face_done && xTaskCreatePinnedToCore(face_worker_task, "face", 6144, NULL, 6, &face_worker, 1) == pdPASS) {
+        face_parallel = face_two_cores;
+        if (xTaskCreatePinnedToCore(face_master_task, "face bg", 6144, NULL, 4, &face_master, 0) == pdPASS)
+            face_start = face_start_bg;
+    }
+    if (!face_start) ESP_LOGW(TAG, "Using synchronous renderer");
     lv_display_t *disp = display_start();
     pm_keep_pins(); /* after the drivers set them up */
     i2c_scan(bsp_i2c_get_handle());
@@ -1159,14 +1220,19 @@ void app_main(void)
     shell_button(PIP_BTN_PWR); /* into the menu */
 #endif
     ui_unlock();
-    xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, &lvgl_handle, 0); /* core 0; the face worker has core 1 */
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(lvgl_task, "lvgl", 8192, NULL, 6, &lvgl_handle, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM); /* core 0; the face worker has core 1 */
 
     batlog_mutex = xSemaphoreCreateMutex();
     configASSERT(batlog_mutex);
     voice_on_sound(wake_audio);
-    xTaskCreate(audio_task, "audio", 4096, NULL, 6, &audio_handle);
+
     /* The navigation button can open the largest maze from this task. */
-    xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL);
+    ESP_ERROR_CHECK(xTaskCreate(sensors_task, "sensors", 6144, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    if (xTaskCreate(audio_task, "audio", 4096, NULL, 6, &audio_handle) != pdPASS) {
+        ESP_LOGW(TAG, "Speaker task unavailable");
+        if (xTaskCreate(mic_task, "mic", 3072, NULL, 4, &mic_handle) != pdPASS)
+            ESP_LOGW(TAG, "Microphone task unavailable");
+    }
     batlog_load();
     ble_start();
     debug_start();

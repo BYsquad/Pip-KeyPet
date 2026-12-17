@@ -28,6 +28,7 @@ enum {
 void phone_link(int state, uint32_t code);                                     /* PHONE_PAIRING: show the 6-digit code */
 void phone_note(uint32_t uid, const char *app, const char *title, const char *text, int hour, int min, bool quiet); /* quiet: no banner */
 void phone_note_gone(uint32_t uid);
+void phone_send_failed(void);
 void phone_call(uint32_t uid, const char *name, const char *kind);             /* name NULL: the call is over */
 void phone_track(const char *title, const char *artist, int dur_s, float pos_s, bool playing); /* title NULL: nothing */
 void phone_android(bool available);

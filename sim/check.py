@@ -302,6 +302,11 @@ for inputs in ("", " 1:P 1.2:P 1.4:B 1.6:a0,0,-1 2.4:a0,1,0",
 img, st = run(manual + triple, 2.8)
 ok &= check("three taps start the wake animation on Pip's face",
             st["screen"] == "pip" and st["display"] == "1" and st["asleep"] == "0" and eyes(img)[2] > 0, st)
+_, st = run(manual + " 61:! 61:d233,235 61.08:u 61.2:d233,235 61.28:u 61.4:d233,235 61.48:u", 62.5)
+ok &= check("the first tap counts after a touch timeout in long manual sleep",
+            st["display"] == "1" and st["asleep"] == "0", st)
+_, st = run(manual + triple.replace("1.48:u", "1.45:! 1.48:u"), 2.8)
+ok &= check("releasing an interrupted touch does not wake Pip", st["display"] == "0", st)
 _, st = run(manual + triple + " 1.65:B", 2.2)
 ok &= check("bottom button opens stats as soon as the wake animation starts", st["screen"] == "care", st)
 _, st = run(manual + triple, 5.5)

@@ -11,7 +11,9 @@ extern int tz_min;    /* local time zone, minutes east of UTC; the iPhone sets i
 unsigned ble_stack_min(void);
 void ble_start(void); /* the iPhone link: ANCS notifications and calls, AMS music, CTS time */
 void ble_quiet(bool quiet); /* every link down and no advertising (saving energy while asleep); false: back on air */
-void batlog_dump(void (*out)(const char *)); /* the battery log as "@B seq uptime_s mV % flags lit%" rows, then "@B end" */
+bool pet_checkpoint(void);
+int batlog_snapshot(void **rows);
+void batlog_format(const void *rows, int index, char *line, size_t cap); /* the battery log as "@B seq uptime_s mV % flags lit%" rows, then "@B end" */
 bool batlog_clear(void);
 
 void debug_usb_init(void);
@@ -22,9 +24,10 @@ bool settings_tuning_save(void);
 void settings_bright(int pct);  /* the panel's full brightness, 10..100 */
 int settings_brightness(void);
 #define DEBUG_LINE_CAP 280
-typedef struct { char text[DEBUG_LINE_CAP]; unsigned len; bool overflow; } debug_line_t;
+typedef struct { char text[DEBUG_LINE_CAP]; unsigned len, session; bool overflow; } debug_line_t;
 bool debug_line_byte(debug_line_t *line, uint8_t byte);
 bool debug_line(const debug_line_t *line);
 bool ble_debug_on(void);
-void ble_debug_send(const char *s, int n); /* to the BLE debug page */
+unsigned ble_debug_session(void);
+bool ble_debug_send(unsigned session, const char *s, int n); /* to the BLE debug page */
  /* the USB debug link: status out, commands in (tools/pipdebug.py) */

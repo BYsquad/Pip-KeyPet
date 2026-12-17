@@ -77,8 +77,8 @@ android {
     minSdk = 31
     targetSdk = 36
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    versionCode = 9
-    versionName = "1.1-rc.8"
+    versionCode = 10
+    versionName = "1.1-rc.9"
   }
 
   buildTypes {
@@ -128,6 +128,10 @@ kotlin {
 }
 
 dependencies {
+  constraints {
+    // CameraX pulls in AppCompat and Fragment. Activity Result requires Fragment 1.3.0 or newer.
+    implementation(libs.androidx.fragment)
+  }
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)
   androidTestImplementation(composeBom)

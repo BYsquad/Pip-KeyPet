@@ -3,7 +3,7 @@
 
    pipsim --out a.gif [--secs 4] [--fps 30] [--events "0.5:k2 1:d100,200 1.3:m300,200 1.5:u 2:a0,0,-1"]
    events: <sec>:k<key>         pip_key
-                 d<x>,<y>       finger down    m<x>,<y> move    u  up
+                 d<x>,<y>       finger down    m<x>,<y> move    u  up    !  touch read timeout
                  a<ax>,<ay>,<az> accelerometer (g, device axes), held until changed
                  S / W[g]       toggle shaking / walking on top of it (W0.6: a hard walk, 0.6 g bounce)
                  V<db>          room noise at about this many dB SPL; Q toggles someone blowing on the mic
@@ -104,6 +104,7 @@ static void run_event(const char *ev)
     int x, y;
     if (ev[0] == 'k') pip_key(ev[1]);
     else if (ev[0] == 'u') ptr.down = false;
+    else if (ev[0] == '!') pip_cancel_taps();
     else if (ev[0] == 'S') shaking = !shaking;
     else if (ev[0] == 'V') room_db = (float)atof(ev + 1);
     else if (ev[0] == 'Q') blowing = !blowing, room_db = room_db < 0 ? 30 : room_db;

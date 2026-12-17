@@ -4,8 +4,8 @@ import {Selector} from '@astryxdesign/core/Selector';
 import {Text} from '@astryxdesign/core/Text';
 import {HStack} from '@astryxdesign/core/Layout';
 
-const repo = 'https://github.com/BYxarek/Pip-KeyPet';
-export const releaseApi = 'https://api.github.com/repos/BYxarek/Pip-KeyPet/releases?per_page=60';
+const repo = 'https://github.com/BYsquad/Pip-KeyPet';
+export const releaseApi = 'https://api.github.com/repos/BYsquad/Pip-KeyPet/releases?per_page=60';
 const tagPattern = /^v?[0-9]+(?:\.[0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?$/;
 const apkPattern = /^Pip-Android-(\d+\.\d+(?:\.\d+)?(?:-rc\.\d+)?)\.apk$/;
 const firmwareNames = {

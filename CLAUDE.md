@@ -19,6 +19,15 @@ When adding a `ui/*.c` file, add it to both `sim/CMakeLists.txt` (`set(UI ...)`)
 `firmware/main/CMakeLists.txt` (`SRCS`). Fonts in `ui/fonts/font_*_*.c` are globbed: after adding one, re-run cmake
 (`cmake build`, `cmake build-web`, `idf.py reconfigure`).
 
+## Проверки прошивки и клиентов с rc.9
+
+- Для новой платы сверить разметку и активный OTA-слот. Сохранить рабочий образ. Ошибки NVS требуют восстановления без автоматического стирания.
+- `python tools/check_board.py COM3 --version 1.1.3-rc.9` проверяет USB, контрольные суммы и параллельный config без изменения настроек. Указать фактический порт. Ток покоя измерять отдельно без USB-хоста.
+- Проверять ручной сон от батареи с отключённым USB. В статистике Пипа нажать «Сон», оставить брелок на 15 минут и разбудить тремя короткими касаниями. Отдельно проверить, что двух касаний и удержания пальца недостаточно.
+- `node --test frontend/panel.test.mjs`, `python -m unittest discover -s tools`, `cargo test --locked --manifest-path android/native-ui/Cargo.toml`, из android выполнить `gradlew :app:testDebugUnitTest :app:assembleDebug`.
+- Сначала дождаться @C. Один BLE-клиент панели на сеанс. Для bat и hist передать положительный номер запроса при journal=1. Принимать только совпадающие @J, проверять число строк и FNV-1a 32 по ASCII с LF. Старые команды без номера завершаются прежним end.
+- Сеанс шлюза меняется при каждом открытии порта. Передавать session при опросе, командах и прошивке. Обновлять шлюз и PWA вместе. Справку синхронизировать в frontend/guide.jsx и android/native-ui/src/guide.json.
+
 ## Commands
 
 ```

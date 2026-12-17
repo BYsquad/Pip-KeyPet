@@ -48,33 +48,43 @@ export function startPwa() {
     });
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}));
-      throw new Error(detail.error || 'Шлюз не ответил (' + response.status + ')');
+      throw Object.assign(new Error(detail.error || 'Шлюз не ответил (' + response.status + ')'), {status: response.status});
     }
     return response.json();
   }
-  function poll(key, onLine, connection) {
-    let cursor = 0, closed = false, timer;
-    let knownSession;
+  function poll(key, onLine, connection, busy) {
+    let cursor = 0, closed = false, timer, session, reading = false, delay = 850;
     async function read() {
-      if (closed) return;
+      if (closed || reading || (document.hidden && !busy())) return;
+      reading = true;
       try {
-        const response = await api('events?after=' + cursor, undefined, key);
+        const query = new URLSearchParams({after: cursor});
+        if (session) query.set('session', session);
+        const response = await api('events?' + query, undefined, key);
         if (closed) return;
-        if (knownSession !== response.session) {
-          knownSession = response.session;
-          cursor = 0;
-        }
-        cursor = response.cursor;
-        connection(response.connected);
+        session = response.session;
+        connection(response.connected, session);
         for (const line of response.lines) onLine(line);
-      } catch {
-        if (!closed) connection(false);
+        cursor = response.cursor;
+        delay = response.connected ? 850 : Math.min(delay * 2, 8000);
+      } catch (error) {
+        if (!closed) connection(false, session, error);
+        if (error.status === 401 || error.status === 403) stop();
+        delay = Math.min(delay * 2, 30000);
       } finally {
-        if (!closed) timer = setTimeout(read, 850);
+        reading = false;
+        if (!closed) timer = setTimeout(read, delay);
       }
     }
+    function resume() { clearTimeout(timer); read(); }
+    function stop() {
+      closed = true;
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+    }
+    document.addEventListener('visibilitychange', resume);
     read();
-    return () => { closed = true; clearTimeout(timer); };
+    return stop;
   }
   function decodeKey(value) {
     return Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));

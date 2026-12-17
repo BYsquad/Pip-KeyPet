@@ -1,6 +1,6 @@
 
 importScripts('./astryx/shell.js');
-const cacheName = 'pip-panel-v7';
+const cacheName = 'pip-panel-v8';
 const shell = ['./index.html', './debug.html', './manifest.webmanifest',
   './icons/pip-192.png', './icons/pip-512.png', './icons/pip-180.png', ...self.pipAstryxAssets];
 const cached = [...shell, './firmware/firmware.js', './vendor/esptool-0.7.1.js'];
@@ -24,15 +24,15 @@ self.addEventListener('fetch', event => {
   const path = url.pathname === root ? root + 'index.html' : url.pathname;
   if (!shellPaths.has(path) || url.search) return;
   const canonical = new URL(path, url.origin).href;
-  event.respondWith((async () => {
-    try {
-      const current = await fetch(request);
-      if (current.ok) await (await caches.open(cacheName)).put(canonical, current.clone());
-      return current;
-    } catch (error) {
-      return (await caches.match(canonical)) || Response.error();
-    }
-  })());
+  const network = fetch(request);
+  // Clone before the response body can be consumed by the page.
+  event.waitUntil(network.then(async response => {
+    if (!response.ok) return;
+    const copy = response.clone();
+    await (await caches.open(cacheName)).put(canonical, copy);
+  }).catch(() => {}));
+  event.respondWith(network.catch(async () =>
+    (await caches.match(canonical)) || Response.error()));
 });
 
 self.addEventListener('push', event => {

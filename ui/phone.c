@@ -253,6 +253,17 @@ static bool sensitive(const char *app, const char *title, const char *text)
 static const char *glance_title(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->title : "новое уведомление"; }
 static const char *glance_text(const note_t *n) { return privacy == PHONE_PRIV_OPEN && !n->secret ? n->text : ""; }
 
+void phone_send_failed(void)
+{
+    static uint32_t last;
+    if (last && lv_tick_elaps(last) < 2200) return;
+    last = lv_tick_get();
+    lv_obj_t *box = th_box(lv_layer_top(), 83, 308, 300, 54, 12, th->panel);
+    lv_obj_t *label = th_text_at(box, th->tiny_bold, th->text, "Команда не отправлена", 0, 0);
+    lv_obj_center(label);
+    lv_obj_delete_delayed(box, 2100);
+}
+
 static void banner_show(const note_t *n)
 {
     banner_hide();
