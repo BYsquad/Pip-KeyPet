@@ -46,7 +46,13 @@ bool pip_tap_wake(void);
 bool pip_touch_wake_only(void);
 void pip_cancel_taps(void);
 bool pip_sleep_touch(bool down, int x, int y); /* true when three taps wake Pip */
-void pip_hold_awake(bool on);              /* an app that is there to be looked at keeps him awake */
+void pip_hold_awake(bool on, bool dim);
+void pip_timer_alarm(void);
+void pip_maxsave(bool on);
+bool pip_maxsave_on(void);
+bool pip_eco_setting(void);
+bool pip_touch_tracking(void);
+void pip_frame_ready(void);
 int pip_display_level(void);               /* the panel: 0 off, 25 dimmed (about to sleep), 100 */
 void pip_eco(bool on);                     /* energy saving: fewer frames, the eyes ignore the tilt, no listening for breath or bangs */
 bool pip_eco_on(void);

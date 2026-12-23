@@ -19,14 +19,22 @@ When adding a `ui/*.c` file, add it to both `sim/CMakeLists.txt` (`set(UI ...)`)
 `firmware/main/CMakeLists.txt` (`SRCS`). Fonts in `ui/fonts/font_*_*.c` are globbed: after adding one, re-run cmake
 (`cmake build`, `cmake build-web`, `idf.py reconfigure`).
 
-## Проверки прошивки и клиентов с rc.9
+## Проверки прошивки и клиентов с rc.10
 
 - Для новой платы сверить разметку и активный OTA-слот. Сохранить рабочий образ. Ошибки NVS требуют восстановления без автоматического стирания.
-- `python tools/check_board.py COM3 --version 1.1.3-rc.9` проверяет USB, контрольные суммы и параллельный config без изменения настроек. Указать фактический порт. Ток покоя измерять отдельно без USB-хоста.
+- `python tools/check_board.py COM3 --version 1.1.3-rc.10` проверяет USB, контрольные суммы и параллельный config без изменения настроек. Указать фактический порт. Ток покоя измерять отдельно без USB-хоста.
 - Проверять ручной сон от батареи с отключённым USB. В статистике Пипа нажать «Сон», оставить брелок на 15 минут и разбудить тремя короткими касаниями. Отдельно проверить, что двух касаний и удержания пальца недостаточно.
 - `node --test frontend/panel.test.mjs`, `python -m unittest discover -s tools`, `cargo test --locked --manifest-path android/native-ui/Cargo.toml`, из android выполнить `gradlew :app:testDebugUnitTest :app:assembleDebug`.
 - Сначала дождаться @C. Один BLE-клиент панели на сеанс. Для bat и hist передать положительный номер запроса при journal=1. Принимать только совпадающие @J, проверять число строк и FNV-1a 32 по ASCII с LF. Старые команды без номера завершаются прежним end.
 - Сеанс шлюза меняется при каждом открытии порта. Передавать session при опросе, командах и прошивке. Обновлять шлюз и PWA вместе. Справку синхронизировать в frontend/guide.jsx и android/native-ui/src/guide.json.
+
+## Проверка автономности
+
+- Сценарии и результаты описаны в [аудите питания](docs/power-audit-rc9.md). В симуляторе сравнить 35 секунд покоя, `0:E1 0:W0.6`, `0:E1 0:w1 0:W0.6` и `0:E2 0:W0.6`. Фиксировать `display`, `steps` и время до затемнения. В эко тряска на мордочке больше не сбрасывает таймер.
+- На брелоке проверить «Настройки» → «Экономия» → «макс.». По USB сохранить и вернуть исходные настройки. Команда `maxsave 1` ограничивает яркость до 25% и тайм-аут до 10 с. `maxsave 0` возвращает выбранные яркость, тайм-аут, эко и способ пробуждения. В @S поле `level` показывает множитель яркости 100, 25 или 0. Для проверки `pm` после засыпания смотреть блокировки render, lit и обоих i2s_driver.
+- При `stream=1` в @C Android может послать `stream 0` в фоне и `stream 1` при возврате. Пауза действует на @S только в текущем BLE-сеансе. Проверить config во время паузы и первый @S при возобновлении.
+- На плате раздельно проверить обычный автосон, эко без телефона, эко с подключённым Android в фоне и ручной «Сон». Проверять расход без USB-хоста. Для сравнения оставить одинаковые яркость, тайм-аут и сценарий. Считать отдельно время с включённым экраном, средний ток и задержку пробуждения.
+- При изменении частоты телеметрии учитывать тайм-аут панели в 4 секунды. Не останавливать ответы на команды, OTA и передачу событий телефона. Снижение числа отрисовок в симуляторе не даёт процента экономии батареи.
 
 ## Commands
 
@@ -60,14 +68,12 @@ brightness, theme, features, notification privacy) and flashing with esptool-js 
 pet, settings, bonds - survives). Works as a plain file (`Pip-Windows.bat` / `Pip-Mac.command` / `Pip-Linux.sh` open it
 in Chrome/Edge) and from GitHub Pages. `docs/debug.html` is the developer page (USB/Bluetooth buttons, or served by
 `tools/pipdebug.py`). Board commands for settings: `name first|last|org`, `link i service|handle|url`, `power s`,
-`bright %`, `theme i`, `privacy i`, `feat i 0|1`, `eco 0|1`, `config` (answers `@C {json}`); all persisted by main.c in NVS.
-The dark screen releases the CPU and light-sleep locks. The sensor task changes from 20 ms to 50 ms polling, the
-bottom key can wake it directly, and the audio tasks wait for notifications with the codecs closed. BLE uses modem
-sleep on the main XTAL.
+`bright %`, `theme i`, `privacy i`, `feat i 0|1`, `eco 0|1`, `maxsave 0|1`, `tapwake 0|1`. Настройки хранятся в NVS. Ответ на `config` начинается с `@C`.
+При выключенном экране задачи отпускают блокировки процессора, экрана и звука. Датчики опрашиваются раз в 50 мс в обычном сне, 100 мс в эко, 200 или 500 мс при пробуждении только касаниями. Касание вызывает прерывание. BLE использует modem sleep на основном кварце.
 Light sleep isolates pins unless listed in `pm_keep_pins()`; with a USB host on the debug port it never light-sleeps.
 `pm` dumps the sleep locks over USB Serial/JTAG. The console logs frame p50/p95, submitted pixels, SPI and TE
-errors, UI lock wait/hold, minimum heap, largest DMA block and stack high-water marks. Eco disables tilt and
-breath/bang listening and takes BLE off the air while the screen sleeps.
+errors, UI lock wait/hold, minimum heap, largest DMA block and stack high-water marks.
+Эко отключает наклон глаз и микрофоны. Во сне сохраняется активная связь с Android и окно переподключения. В максимальном и ручном сне BLE прекращает рекламу и разрывает соединения, кроме периода обновления.
 `bat [clear]` dumps the minute-by-minute battery log (`@B`) using the journal at 192 KiB in `storage`.
 
 ## Architecture worth knowing before editing

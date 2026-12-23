@@ -241,7 +241,9 @@ fn display(s: &V) -> Vec<V> {
         ),
         section(
             "Питание",
-            if flag(&c["sleep"]) {
+            if flag(&c["maxsave"]) {
+                "Максимальная экономия ограничивает яркость до 25% и время до сна до 10 секунд. Во сне отключаются Bluetooth и шагомер. Для пробуждения трижды коснитесь экрана."
+            } else if flag(&c["sleep"]) {
                 "Пип спит. Трижды быстро коснитесь экрана брелока, чтобы его разбудить."
             } else if flag(&c["tapwake"]) {
                 "Чтобы разбудить Пипа, трижды быстро коснитесь экрана брелока."
@@ -264,7 +266,8 @@ fn display(s: &V) -> Vec<V> {
                     enabled,
                 ),
                 toggle("Отключить автопробуждение", flag(&c["tapwake"]), act("tapwake"), enabled && c.get("tapwake").is_some()),
-                toggle("Энергосбережение", flag(&c["eco"]), act("eco"), enabled),
+                toggle("Энергосбережение", flag(&c["eco"]), act("eco"), enabled && !flag(&c["maxsave"])),
+                toggle("Максимальная экономия", flag(&c["maxsave"]), act("maxsave"), enabled && c.get("maxsave").is_some()),
             ],
         ),
     ]
@@ -770,6 +773,19 @@ mod tests {
         }
         let offline = render(&json!({}), "profile", false, &V::Null);
         assert!(controls(&offline).iter().all(|row| row["kind"] != "input"));
+    }
+
+    #[test]
+    fn maximum_saving_requires_firmware_support() {
+        for (cfg, supported) in [(json!({}), false), (json!({"maxsave":1,"eco":0}), true)] {
+            let frame = render(&json!({"linked":true,"config":cfg}), "display", false, &V::Null);
+            let toggle = controls(&frame).into_iter()
+                .find(|row| row["event"]["action"] == "maxsave").unwrap();
+            assert_eq!(toggle["enabled"], supported);
+            assert_eq!(toggle["value"], supported);
+            assert_eq!(activate(&json!({"event":toggle["event"],"value":false})),
+                       json!({"action":"maxsave","value":false}));
+        }
     }
 
     #[test]

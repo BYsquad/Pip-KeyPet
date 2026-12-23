@@ -62,6 +62,25 @@ test('ошибка NVS не подтверждается последующим 
   assert.match(p.el('needlink').textContent, /Не сохранено/);
   assert.equal(target.value, 50);
 });
+test('максимальная экономия требует поддержки в @C и подтверждения от Пипа', async () => {
+  const p = panel();
+  const target = p.el('maxsave');
+  target.checked = true;
+  await target.onchange({target});
+  assert.deepEqual(p.sent, []);
+  assert.equal(target.checked, false);
+  const cfg = JSON.parse(p.config.slice(3));
+  p.onLine('@C ' + JSON.stringify({...cfg, maxsave:0, eco:1}));
+  target.checked = true;
+  const saved = target.onchange({target});
+  await flush();
+  assert.deepEqual(p.sent, ['maxsave 1\n', 'config\n']);
+  p.onLine('@C ' + JSON.stringify({...cfg, maxsave:1, eco:1}));
+  await saved;
+  assert.equal(target.checked, true);
+  assert.equal(p.el('eco').checked, true);
+  assert.equal(p.el('bright').value, 50);
+});
 test('после паузы телеметрия восстанавливает подключение', () => {
   const p = panel();
   p.onLine('@S {"m":"x"}');

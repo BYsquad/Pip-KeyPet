@@ -10,6 +10,7 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include <stdatomic.h>
 #include "journal.h"
 #include "esp_log.h"
 #include "esp_pm.h"
@@ -115,12 +116,20 @@ bool debug_line_byte(debug_line_t *line, uint8_t c)
     return false;
 }
 
+static atomic_uint paused_session;
+bool debug_streaming(void)
+{
+    return ble_debug_on() && atomic_load(&paused_session) != ble_debug_session();
+}
+
 static void status(void)
 {
     ui_lock();
     pip_info_t in;
     pip_get_info(&in);
-    pet_t *p = pip_pet();
+    static pet_t snapshot;
+    snapshot = *(pet_t *)pip_pet();
+    pet_t *p = &snapshot;
     pet_why_t w;
     pet_mood_why(p, tz_min, &w);
     bool ch;
@@ -129,22 +138,24 @@ static void status(void)
     for (int f = 0; f < PIP_F_COUNT; f++) feat |= pip_feature_on(f) << f;
     const char *fw_mood, *fw_react;
     float fw = pip_frame_worst(5, &fw_mood, &fw_react); /* the slowest of Pip's frames lately */
+    const char *screen = shell_where();
+    int level = pip_display_level(), maximum = pip_maxsave_on();
+    ui_unlock();
     static char b[820]; /* static: the task's stack had ~0.5 KB to spare with it there */
     snprintf(b, sizeof b,
              "@S {\"m\":\"%s\",\"mi\":%d,\"r\":\"%s\",\"auto\":%d,\"sl\":%d,\"n\":[%.3f,%.3f,%.3f,%.3f,%.3f],\"day\":%.3f,"
              "\"an\":%.2f,\"v\":%.3f,\"h\":%d,\"why\":[%d,%d,%.3f],\"st\":%d,\"bat\":%d,\"ch\":%d,\"db\":%.0f,\"fms\":%.1f,"
              "\"feat\":%u,\"scr\":\"%s\",\"t\":%lld,\"demo\":%d,\"af\":[%d,%d,%lld],\"rare\":[%d,%lld],\"un\":%.2f,\"wk\":%.1f,"
-             "\"wake\":%lld,\"pool\":%d,\"hold\":[%d,%lld],\"fw\":[%.0f,\"%s\",\"%s\"]}\n",
+             "\"wake\":%lld,\"pool\":%d,\"hold\":[%d,%lld],\"fw\":[%.0f,\"%s\",\"%s\"],\"level\":%d,\"max\":%d}\n",
              in.mood, pip_find_mood(in.mood), in.reaction, in.auto_mood, in.asleep, p->food, p->energy, p->fun, p->love, p->walk,
              p->day_mood, p->annoy, pet_valence(p), in.hour, w.kind, w.which, w.value, in.steps, bat, ch, mic_on() ? mic_db() : -1,
-             in.frame_ms, feat, shell_where(), (long long)time(NULL), demo_s,
+             in.frame_ms, feat, screen, (long long)time(NULL), demo_s,
              p->after_mood, p->after_why, (long long)(p->after_until - p->last), p->rare_mood, (long long)(p->rare_at - p->last),
              p->unseen, p->stride, (long long)(p->woke_at ? p->last - p->woke_at : -1), p->pool, p->hold,
-             (long long)(p->hold >= 0 ? p->last - p->hold_since : 0), fw, fw_mood, fw_react);
-    ui_unlock();
+             (long long)(p->hold >= 0 ? p->last - p->hold_since : 0), fw, fw_mood, fw_react, level, maximum);
     destination = 0;
     put(b);
-    if (ble_debug_on()) ble_debug_send(ble_debug_session(), b, strlen(b));
+    if (debug_streaming()) ble_debug_send(ble_debug_session(), b, strlen(b));
 }
 
 static void hist_add(void)
@@ -293,8 +304,8 @@ static void config(void)
     ui_lock();
     profile_t *snapshot = profile_buf;
     *snapshot = profile;
-    append(&b, "@C {\"journal\":1,\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
-           esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_on(),
+    append(&b, "@C {\"journal\":1,\"stream\":1,\"maxsave\":%d,\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
+           pip_maxsave_on(), esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_setting(),
            pip_tap_wake(), theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
     ui_unlock();
@@ -389,6 +400,11 @@ static void command(debug_line_t *input)
     if (!strcmp(c, "names")) { names(); return; }
     if (!strcmp(c, "tune")) { tune(); return; }
     if (!strcmp(c, "config")) { config(); return; }
+    if (!strcmp(c, "stream") && destination && n == 2) {
+        if (!strcmp(arg[1], "0")) atomic_store(&paused_session, destination);
+        else if (!strcmp(arg[1], "1")) { atomic_store(&paused_session, 0); status(); }
+        return;
+    }
     if (!strcmp(c, "pm")) { esp_pm_dump_locks(stdout); return; } /* who keeps the chip awake */
 
     bool tuning_changed = false;
@@ -425,6 +441,8 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "feat") && n > 2) pip_feature((int)a1, a2 != 0);
     else if (!strcmp(c, "power") && n > 1) pip_power((int)a1);      /* seconds to sleep, 0 never */
     else if (!strcmp(c, "eco") && n > 1) pip_eco(a1 != 0);              /* energy saving */
+    else if (!strcmp(c, "maxsave") && n == 2 && (!strcmp(arg[1], "0") || !strcmp(arg[1], "1")))
+        pip_maxsave(a1 == 1);
     else if (!strcmp(c, "tapwake") && n > 1 && (a1 == 0 || a1 == 1)) pip_set_tap_wake(a1 == 1);
     else if (!strcmp(c, "bright") && n > 1) settings_bright((int)a1); /* % */
     else if (!strcmp(c, "privacy") && n > 1) phone_set_privacy((int)a1);
@@ -447,7 +465,7 @@ static void command(debug_line_t *input)
     else if (!strcmp(c, "wake")) pet_event(p, PET_WAKE);
     ui_unlock();
     if (((!strcmp(c, "feat") && n > 2) ||
-        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "tapwake") || !strcmp(c, "bright") ||
+        (n > 1 && (!strcmp(c, "power") || !strcmp(c, "eco") || !strcmp(c, "maxsave") || !strcmp(c, "tapwake") || !strcmp(c, "bright") ||
                   !strcmp(c, "theme") || !strcmp(c, "privacy")))) && !settings_save())
         put("@E settings-storage\n");
     if (!strcmp(c, "update") && !pet_checkpoint()) put("@E pet-storage\n");
@@ -472,7 +490,7 @@ static void debug_task(void *arg)
             if (dump.rows && !dump.session) dump_stop();
         }
         int r = usb_serial_jtag_read_bytes(buf, sizeof buf,
-                                         dump.rows ? 0 : pdMS_TO_TICKS(usb_connected || ble_debug_on() ? 50 : 500));
+                                         dump.rows ? 0 : pdMS_TO_TICKS(usb_connected || debug_streaming() ? 50 : 500));
         for (int i = 0; i < r; i++) {
             if (debug_line_byte(&usb, buf[i])) {
                 command(&usb);
@@ -482,7 +500,7 @@ static void debug_task(void *arg)
         for (int i = 0; i < 8 && xQueueReceive(ble_lines, &ble, 0); ++i) command(&ble);
         dump_step();
         int64_t now = esp_timer_get_time();
-        if ((usb_connected || ble_debug_on()) && now >= next_status) next_status = now + 1000000, status();
+        if ((usb_connected || debug_streaming()) && now >= next_status) next_status = now + 1000000, status();
         if (now >= next_hist && time(NULL) > 1735689600) { next_hist = now + 60000000; hist_add(); }
         if (demo_s && now >= demo_next) { /* the show: one mood after another */
             demo_next = now + (int64_t)demo_s * 1000000;

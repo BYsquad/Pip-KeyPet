@@ -60,6 +60,31 @@ ok &= check("energy saving: no listening, blowing does nothing", st["reaction"] 
 _, st = run("0.1:V35", 0.5)
 ok &= check("without it the mic is wanted", st["mic"] == "1" and st["eco"] == "0", st)
 
+for mode, display in ((0, "1"), (1, "0"), (2, "0")):
+    _, st = run(f"0:E{mode} 0:z15 0:W0.6", 18)
+    ok &= check(f"motion and idle timeout, mode {mode}", st["display"] == display and
+                (mode == 2 or int(st["steps"]) >= 30), st)
+_, st = run("0:E2 0:z0 8:P", 14)
+ok &= check("maximum: a button resets the short timeout and screen dims", st["level"] == "25", st)
+_, st = run("0:E2 0:z0 11:P 11.2:a1,0,0 11.5:d233,235 11.58:u", 12)
+ok &= check("maximum overrides never, locks pickup and single taps", st["level"] == "0" and st["mic"] == "0", st)
+_, st = run("0:E2 0:z0 11:d233,235 11.08:u 11.2:d233,235 11.28:u 11.4:d233,235 11.48:u", 12)
+ok &= check("maximum wakes with three taps", st["display"] == "1" and st["maxsave"] == "1", st)
+_, st = run("0:E2 11:d233,235 11.1:u 11.4:d233,235 11.5:u 11.8:d233,235 11.9:u", 12.5)
+ok &= check("maximum tolerates three short taps in 900 ms", st["display"] == "1", st)
+_, st = run("0:z0 0:E2 11:E0", 25)
+ok &= check("leaving maximum restores the user's timer and microphone", st["display"] == "1" and st["mic"] == "1", st)
+for theme, y in ((1, 287), (3, 312)):
+    _, st = run(f"0:H{theme} 0.1:ostyle 0.6:d233,{y} 0.68:u 1:d233,{y} 1.08:u", 1.4)
+    ok &= check(f"maximum selectable in settings, theme {theme}", st["maxsave"] == "1", st)
+for app in ("badge", "qr", "camera", "timer", "stopwatch"):
+    _, st = run(f"0:E2 0.2:o{app}", 12)
+    ok &= check(f"maximum sleeps in {app}", st["level"] == "0", st)
+    _, st = run(f"0:E1 0:z5 0.2:o{app}", 6)
+    ok &= check(f"eco idle policy in {app}", st["level"] == ("0" if app in ("timer", "stopwatch") else "25"), st)
+_, st = run("0:E2 0.01:H0 0.2:otimer 0.4:d62,320 0.5:m85,350 0.6:m100,372 0.7:u 0.9:d179,325 0.95:u", 64)
+ok &= check("maximum wakes for timer expiry", st["display"] == "1" and st["reaction"] == "time's", st)
+
 _, st = run("0.3:S 1.3:S", 1.6)
 ok &= check("shake -> dizzy", st["mood"] == "dizzy", st)
 _, st = run("0.2:a0,0,-1", 2.0)

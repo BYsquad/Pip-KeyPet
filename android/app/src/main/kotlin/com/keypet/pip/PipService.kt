@@ -31,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 internal data class PanelState(
@@ -108,6 +110,11 @@ class PipService : Service() {
         internal var shutter: (() -> Unit)? = null
         internal var selectLens: ((Boolean) -> Unit)? = null
         internal var panelVisible = false
+            set(value) {
+                if (field == value) return
+                field = value
+                active?.visibilityChanged?.trySend(Unit)
+            }
 
         internal fun savedAddress(context: Context): String? =
             context.getSharedPreferences("pip", MODE_PRIVATE).getString("address", null)
@@ -126,6 +133,7 @@ class PipService : Service() {
     private var configReply: CompletableDeferred<JSONObject>? = null
     private var upgrading = false
     private val commands = Mutex()
+    private val visibilityChanged = Channel<Unit>(Channel.CONFLATED)
     private val clockChanges = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val link = session ?: return
@@ -286,11 +294,25 @@ class PipService : Service() {
                     mutable.update { it.copy(linked = true, updateReady = link.hasCompanion) }
                     connection("Пип подключён")
                     sync = launch {
+                        var streaming = true
                         while (isActive) {
-                            if (!upgrading && transfer == null && (panelVisible || mutable.value.config == null)) {
+                            if (!upgrading && transfer == null) {
                                 try {
                                     commands.withLock {
-                                        if (!upgrading && transfer == null && session === link) readConfig(link)
+                                        if (upgrading || transfer != null || session !== link) return@withLock
+                                        val visible = panelVisible
+                                        val cfg = mutable.value.config
+                                        if (cfg?.optInt("stream") == 1 && streaming != visible) {
+                                            link.sendPanel(if (visible) "stream 1" else "stream 0")
+                                            streaming = visible
+                                        }
+                                        if (visible || cfg == null) {
+                                            val fresh = readConfig(link)
+                                            if (fresh.optInt("stream") == 1 && streaming && !panelVisible) {
+                                                link.sendPanel("stream 0")
+                                                streaming = false
+                                            }
+                                        }
                                     }
                                 } catch (_: TimeoutCancellationException) {
                                     link.close()
@@ -301,7 +323,9 @@ class PipService : Service() {
                                     if (!link.disconnected.isCompleted) report(e.message)
                                 }
                             }
-                            delay(if (mutable.value.config == null) 3_000 else 15_000)
+                            withTimeoutOrNull(if (mutable.value.config == null) 3_000L else 15_000L) {
+                                visibilityChanged.receive()
+                            }
                         }
                     }
                     retry = 2_000L

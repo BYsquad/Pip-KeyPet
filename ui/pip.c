@@ -190,7 +190,7 @@ static struct {
     bool touching, petting;
     float fx, fy, path, frame_ms;
     uint32_t last_tick, press_tick;
-    bool eco;
+    bool eco, eco_setting, maxsave;
 } s = {.bat_pct = -1, .intro = -1, .last_bang = -10}; /* the battery is unknown until the power chip says */
 
 static float frand(float a, float b) { return a + (b - a) * (float)lv_rand(0, 10000) / 10000.0f; }
@@ -229,13 +229,19 @@ static int mood_voice(int mood)
 #define HEARS(f) (FEAT(f) && !s.eco) /* listening for breath or bangs keeps the mic on: off when saving energy */
 /* The panel scans at 60 Hz. In eco draw at most one frame per two scans. */
 #define ECO_FRAME_MS 34
-void pip_eco(bool on)
+static lv_timer_t *face_timer;
+static bool slow_refresh;
+static void energy_refresh(void)
 {
-    s.eco = on;
+    s.eco = s.eco_setting || s.maxsave;
+    slow_refresh = false;
     lv_display_t *display = lv_display_get_default();
     if (display) lv_timer_set_period(lv_display_get_refr_timer(display),
-                                    on ? ECO_FRAME_MS : LV_DEF_REFR_PERIOD);
+                                    s.eco ? ECO_FRAME_MS : LV_DEF_REFR_PERIOD);
 }
+void pip_eco(bool on) { s.eco_setting = on; energy_refresh(); }
+bool pip_eco_setting(void) { return s.eco_setting; }
+bool pip_maxsave_on(void) { return s.maxsave; }
 bool pip_eco_on(void) { return s.eco; }
 bool pip_mic_wanted(void) { return HEARS(PIP_F_BLOW) || HEARS(PIP_F_NOISE); }
 void pip_feature(int f, bool on)
@@ -349,7 +355,7 @@ bool pip_display_on(void) { return !manual_sleep && !s.dark; }
 bool pip_manual_sleeping(void) { return manual_sleep; }
 void pip_set_tap_wake(bool on) { tap_wake = on; }
 bool pip_tap_wake(void) { return tap_wake; }
-bool pip_touch_wake_only(void) { return manual_sleep || (tap_wake && s.dark); }
+bool pip_touch_wake_only(void) { return manual_sleep || ((tap_wake || s.maxsave) && s.dark); }
 
 /* Power: left alone for a while (no touch, no button, not picked up, nothing from the phone) the screen dims, then goes
    dark and the face stops drawing - the face and the panel are most of the battery. A touch, a button, picking him up
@@ -359,11 +365,11 @@ bool pip_touch_wake_only(void) { return manual_sleep || (tap_wake && s.dark); }
 static struct {
     int after;      /* seconds to sleep, 0 = never */
     float idle, lp[3], g[3];
-    bool dozed, dim, hold;
+    bool dozed, dim, hold, hold_dim;
 } pw = {.after = 30};
 void pip_power(int seconds) { pw.after = seconds < 0 ? 0 : seconds, pw.idle = 0; }
 int pip_power_after(void) { return pw.after; }
-void pip_hold_awake(bool on) { pw.hold = on; }
+void pip_hold_awake(bool on, bool dim) { pw.hold = on; pw.hold_dim = dim; }
 int pip_display_level(void) { return !pip_display_on() ? 0 : pw.dim ? 25 : 100; }
 
 static void light_up(void)
@@ -387,6 +393,29 @@ static bool was_down, candidate;
 static int taps;
 /* Losing a sample invalidates the gesture without inventing a finger-down transition. */
 void pip_cancel_taps(void) { candidate = false; taps = 0; }
+bool pip_touch_tracking(void) { return was_down || taps; }
+
+void pip_maxsave(bool on)
+{
+    if (s.maxsave == on) return;
+    s.maxsave = on;
+    pip_cancel_taps();
+    energy_refresh();
+    if (!manual_sleep) {
+        pw.idle = 0;
+        pw.dim = false;
+        if (!on && !tap_wake) light_up();
+    }
+}
+
+void pip_timer_alarm(void)
+{
+    if (manual_sleep) return;
+    s.dark = false;
+    light_up();
+    pip_cancel_taps();
+    react(PIP_SURPRISED, 4, "time's up");
+}
 
 bool pip_sleep_touch(bool down, int x, int y)
 {
@@ -401,7 +430,7 @@ bool pip_sleep_touch(bool down, int x, int y)
     }
 
     uint32_t now = lv_tick_get();
-    if (taps && now - first > 750) taps = 0;
+    if (taps && now - first > 1050) taps = 0;
     if (down && changed) {
         pressed = now;
         start_x = x;
@@ -506,7 +535,8 @@ void pip_imu(float ax, float ay, float az, float dt)
     /* picked up? gravity, smoothed, against how he lay when he dozed off */
     float k = fminf(1, dt * 5);
     pw.lp[0] += (ax - pw.lp[0]) * k, pw.lp[1] += (ay - pw.lp[1]) * k, pw.lp[2] += (az - pw.lp[2]) * k;
-    if (s.imu.energy > 0.35f) pw.idle = 0; /* handled, not just carried */
+    /* A bouncing keychain must still time out. Keep motion controls alive in games. */
+    if (s.imu.energy > 0.35f && (!s.eco || s.no_shakes)) pw.idle = 0;
     if (pw.dozed) {
         float d = pw.lp[0] * pw.g[0] + pw.lp[1] * pw.g[1] + pw.lp[2] * pw.g[2];
         float n = sqrtf((pw.lp[0] * pw.lp[0] + pw.lp[1] * pw.lp[1] + pw.lp[2] * pw.lp[2]) * (pw.g[0] * pw.g[0] + pw.g[1] * pw.g[1] + pw.g[2] * pw.g[2]));
@@ -654,10 +684,11 @@ static void power(float dt)
         pw.idle = 0;
     }
     pw.idle += dt;
-    if (pw.hold) pw.idle = 0;
-    if (s.dark || pw.after <= 0) { pw.dim = false; return; }
-    pw.dim = pw.idle > pw.after - fminf(DIM_BEFORE_S, pw.after * 0.5f);
-    if (pw.idle > pw.after) {
+    if (pw.hold && !pw.hold_dim) pw.idle = 0;
+    int after = s.maxsave && (!pw.after || pw.after > 10) ? 10 : pw.after;
+    if (s.dark || after <= 0) { pw.dim = false; return; }
+    pw.dim = pw.idle > after - fminf(DIM_BEFORE_S, after * 0.5f);
+    if (!pw.hold && pw.idle > after) {
         s.dark = true, pw.dozed = true, pw.dim = false;
         memcpy(pw.g, pw.lp, sizeof pw.g);
     }
@@ -802,6 +833,17 @@ static void update(float dt)
     s.tgx = fmaxf(-1.2f, fminf(1.2f, s.tgx));
     s.tgy = fmaxf(-1.0f, fminf(1.0f, s.tgy));
 
+    /* Sample the six jitter offsets on the same timeline as gaze and games.
+       They share LVGL's random stream, including during app transitions. */
+    float jitter[6];
+    for (int j = 0; j < 6; ++j) jitter[j] = frand(-1, 1);
+    /* Keep mood, blink and gaze deadlines in sync with games and voice, but
+       skip spring integration, geometry, particles and LVGL behind an app. */
+    if (lv_obj_get_screen(s.canvas) != lv_screen_active()) {
+        s.t += dt;
+        if (s.fx_shown != FX_NONE) effects(FX_NONE, 3.0f);
+        return;
+    }
     for (float left = dt; left > 0; left -= 1.0f / 120) step(fminf(left, 1.0f / 120), m, mood == PIP_DIZZY && s.intro < 0);
     lv_obj_set_flag(s.canvas, LV_OBJ_FLAG_HIDDEN, s.intro >= 0 && s.intro < 0.8f); /* black until he stirs */
     if (s.intro >= 3.0f) { /* the shake: the head whips side to side, fading out */
@@ -819,7 +861,7 @@ static void update(float dt)
         float phase = fmodf(s.t, 3.2f);
         if (phase < 1.6f) open *= 1 - 0.97f * (0.5f - 0.5f * cosf(phase * (6.2831853f / 1.6f)));
     }
-    float trem = fmaxf(s.tremble.x, 0), jx = frand(-1, 1) * trem, jy = frand(-1, 1) * trem;
+    float trem = fmaxf(s.tremble.x, 0), jx = jitter[0] * trem, jy = jitter[1] * trem;
     for (int i = 0; i < 2; i++) {
         float side = i ? 1.0f : -1.0f;
         shape_t cur;
@@ -835,8 +877,8 @@ static void update(float dt)
         e->h = sh->h * k * open * (1 + sq) * (i ? 1 - 0.95f * wink : 1);
         e->depth = sh->w * k * 0.5f; /* flatter discs foreshorten more when turned away */
         y0 += (sh->h * k - e->h) * 0.25f; /* closing settles toward the lower half */
-        e->x = cx + x0 * cosf(hr) - y0 * sinf(hr) + jx + frand(-0.3f, 0.3f) * trem;
-        e->y = cy + x0 * sinf(hr) + y0 * cosf(hr) + jy + frand(-0.3f, 0.3f) * trem;
+        e->x = cx + x0 * cosf(hr) - y0 * sinf(hr) + jx + jitter[2 + 2*i] * 0.3f * trem;
+        e->y = cy + x0 * sinf(hr) + y0 * cosf(hr) + jy + jitter[3 + 2*i] * 0.3f * trem;
         e->yaw = hy + side * SPREAD * 0.5f;
         e->pitch = hp;
         e->roll = hr - side * sh->roll;
@@ -1065,9 +1107,23 @@ float pip_frame_worst(int secs, const char **mood, const char **reaction)
     return k < 0 ? 0 : worst[k].ms;
 }
 
+void pip_frame_ready(void)
+{
+    if (face_timer && !s.eco && s.pending && !s.dark && lv_tick_elaps(s.last_swap) >= 16) lv_timer_ready(face_timer);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
-    (void)t;
+    bool hidden = s.dark || lv_obj_get_screen(s.canvas) != lv_screen_active();
+    bool slow = s.eco && (s.maxsave || pw.dim) && !hidden;
+    uint32_t period = !face_start ? 16 : hidden ? 40 : slow ? 34 : s.eco ? 17 : 16;
+    if (slow != slow_refresh) {
+        slow_refresh = slow;
+        lv_timer_set_period(lv_display_get_refr_timer(lv_display_get_default()),
+                            slow ? 68 : s.eco ? ECO_FRAME_MS : LV_DEF_REFR_PERIOD);
+    }
+    static uint32_t previous;
+    if (period != previous) lv_timer_set_period(t, period), previous = period;
     uint32_t el = lv_tick_elaps(s.last_tick);
     s.last_tick = lv_tick_get();
     if (!pip_touch_wake_only()) update(fminf(el / 1000.0f, 0.1f));
@@ -1075,7 +1131,7 @@ static void tick_cb(lv_timer_t *t)
         s.last_swap = lv_tick_get(); /* and the time away is no slow frame */
         return;
     }
-    if (s.eco && lv_tick_elaps(s.last_swap) < ECO_FRAME_MS) return;
+    if (lv_tick_elaps(s.last_swap) < (s.eco ? (s.maxsave || pw.dim ? 68u : ECO_FRAME_MS) : 16u)) return;
     if (face_start) { /* the firmware draws the next frame in the background while LVGL shows this one */
         if (face_busy) return;
         if (s.pending) { /* it is ready: swap the canvases and redraw where the eyes were and are */
@@ -1200,7 +1256,7 @@ void pip_create(lv_obj_t *parent)
     s.blink_t = -1;
     s.next_blink = 2;
     s.last_tick = lv_tick_get();
-    lv_timer_create(tick_cb, face_start ? 4 : 16, NULL); /* in the background mode a finished frame is picked up quickly */
+    face_timer = lv_timer_create(tick_cb, face_start ? 12 : 16, NULL);
 }
 
 void pip_glance(float x, float y, float secs)

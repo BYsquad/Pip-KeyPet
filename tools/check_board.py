@@ -74,7 +74,14 @@ def main():
                     break
         for line in lines(5):
             if line.startswith(b"@S "):
-                print("status OK, screen", json.loads(line[3:])["scr"])
+                status = json.loads(line[3:])
+                if "maxsave" in cfg:
+                    if cfg["maxsave"] not in (0, 1) or status.get("max") != cfg["maxsave"]:
+                        raise ValueError("Power mode mismatch")
+                    if status.get("level") not in (0, 25, 100):
+                        raise ValueError("Invalid display level")
+                    print("power OK, maximum", status["max"], "level", status["level"])
+                print("status OK, screen", status["scr"])
                 break
 
 

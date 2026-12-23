@@ -23,7 +23,8 @@
                  X<0|1|2>       a fake computer: gone, asks to pair, paired and back
                  g<gx>,<gy>,<gz> gyroscope, deg/s, device axes, held until changed
                  Z              "Обновление" on top: the panel is about to flash
-                 E<0|1>         energy saving off/on
+                 E<0|1|2>       normal, eco, maximum saving
+                 z<seconds>     screen timeout
    .png saves the last frame. Prints pip's status at the end. --wav out.wav also records Pip's voice (16 kHz mono). */
 #include "fakephone.h"
 #include "mic.h"
@@ -128,7 +129,8 @@ static void run_event(const char *ev)
     }
     else if (ev[0] == 'P') shell_button(PIP_BTN_PWR);
     else if (ev[0] == 'Z') shell_updating();
-    else if (ev[0] == 'E') pip_eco(atoi(ev + 1) != 0);
+    else if (ev[0] == 'E') { int mode = atoi(ev + 1); pip_eco(mode == 1); pip_maxsave(mode == 2); }
+    else if (ev[0] == 'z') pip_power(atoi(ev + 1));
     else if (ev[0] == 'w') pip_set_tap_wake(atoi(ev + 1) != 0);
     else if (ev[0] == 'v') pip_feature(PIP_F_VOICE, atoi(ev + 1) != 0);
     else if (ev[0] == 'Y') shell_set_menu_style((shell_menu_style() + 1) % 3);
@@ -248,6 +250,7 @@ int main(int argc, char **argv)
     pip_info_t in;
     pip_get_info(&in);
     printf("%s: %d frames, UI work %.2f ms/frame on this Mac\n", out, frames + 1, busy * 1000 / (frames + 1));
+    printf("maxsave=%d level=%d ", pip_maxsave_on(), pip_display_level());
     printf("pet: hour=%d food=%.2f energy=%.2f fun=%.2f love=%.2f walk=%.2f day_mood=%.2f\n", in.hour, in.food, in.energy,
            in.fun, in.love, in.walk, in.day_mood);
     pet_why_t why;

@@ -404,6 +404,7 @@ function fill() {
   $('bright').value = cfg.bright;
   $('tapwake').checked = !!cfg.tapwake;
   $('eco').checked = !!cfg.eco;
+  $('maxsave').checked = !!cfg.maxsave;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
   for (const [f] of FEATS) $('f' + f).checked = !!cfg.feat[f];
   $('ver').textContent = cfg.ver || '—';
@@ -505,8 +506,8 @@ function setting(id, command, read, toggle = false) {
     } finally { pendingSetting = false; }
   };
 }
-for (const id of ['power', 'bright', 'tapwake', 'eco', 'theme', 'privacy'])
-  setting(id, id, c => c[id], id === 'tapwake' || id === 'eco');
+for (const id of ['power', 'bright', 'tapwake', 'eco', 'maxsave', 'theme', 'privacy'])
+  setting(id, id, c => c[id], ['tapwake', 'eco', 'maxsave'].includes(id));
 for (const [f] of FEATS) setting('f' + f, 'feat ' + f, c => c.feat[f], true);
 
 $('devOn').addEventListener('click', () => sendSetting('dev 1'));

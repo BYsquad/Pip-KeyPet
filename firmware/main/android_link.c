@@ -21,6 +21,8 @@ static _Atomic uint16_t peer = BLE_HS_CONN_HANDLE_NONE;
 static atomic_uint generation;
 static atomic_bool background;
 static atomic_int reboot_pending;
+static atomic_bool ota_busy;
+bool android_link_updating(void) { return atomic_load(&ota_busy) || atomic_load(&reboot_pending); }
 static QueueHandle_t events, clock_event;
 static uint16_t shown_peer = BLE_HS_CONN_HANDLE_NONE;
 static unsigned shown_generation;
@@ -76,6 +78,7 @@ void android_link_disconnected(uint16_t conn)
     atomic_store(&peer, BLE_HS_CONN_HANDLE_NONE);
     atomic_fetch_add(&generation, 1);
     abort_update();
+    atomic_store(&ota_busy, false);
 }
 
 static int update(const uint8_t *p, uint16_t n)
@@ -141,7 +144,12 @@ int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
         android_link_disconnected(conn);
         return 0;
     }
-    if (bytes[0] >= OTA_BEGIN) return update(bytes, size);
+    if (bytes[0] >= OTA_BEGIN) {
+        atomic_store(&ota_busy, true);
+        int rc = update(bytes, size);
+        atomic_store(&ota_busy, target != NULL);
+        return rc;
+    }
     if (!events || size > EVENT_LIMIT) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
     phone_event_t event = {.generation = atomic_load(&generation), .size = size};
     memcpy(event.bytes, bytes, size);

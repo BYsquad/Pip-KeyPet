@@ -2,7 +2,7 @@
 
 Панель для Android 12 и новее. Экраны, навигация, палитра и действия описаны в `native-ui` на Rust. Jetpack Compose отрисовывает нативные элементы Android, а Kotlin связывает их с Bluetooth, камерой и системными разрешениями.
 
-[Скачать APK и прошивки из пререлиза 1.1.3-rc.9](https://github.com/BYsquad/Pip-KeyPet/releases/tag/v1.1.3-rc.9).
+[Скачать APK и прошивки из пререлиза 1.1.3-rc.10](https://github.com/BYsquad/Pip-KeyPet/releases/tag/v1.1.3-rc.10).
 
 Для сборки нужны Android SDK 36, NDK 29.0.14206865, JDK 17 и Cargo в PATH. Установите целевые платформы Rust:
 

@@ -10,6 +10,7 @@ extern int tz_min;    /* local time zone, minutes east of UTC; the iPhone sets i
 
 unsigned ble_stack_min(void);
 void ble_start(void); /* the iPhone link: ANCS notifications and calls, AMS music, CTS time */
+bool debug_streaming(void);
 void ble_quiet(bool quiet); /* every link down and no advertising (saving energy while asleep); false: back on air */
 bool pet_checkpoint(void);
 int batlog_snapshot(void **rows);

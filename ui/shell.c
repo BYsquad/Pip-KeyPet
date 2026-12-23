@@ -698,6 +698,11 @@ bool shell_touch_pressed(bool down, int x, int y)
 
 void shell_time(int64_t unix_s, int tz_min)
 {
+    /* Power policy must still run when the IMU is off, absent or busy. */
+    bool awake = sh.open >= 0 && apps[sh.open].awake && !pip_maxsave_on();
+    if (awake && pip_eco_on() && apps[sh.open].running) awake = apps[sh.open].running();
+    pip_hold_awake(awake || sh.updating, awake && !sh.updating && pip_eco_on());
+    if (!pip_display_on() && lv_screen_active() != sh.pip_scr && !awake && !sh.updating && !phone_where()) shell_home();
     sh.now = unix_s;
     sh.tz = tz_min;
     pip_time(unix_s, tz_min);
@@ -721,9 +726,6 @@ void shell_gyro(float gx, float gy, float gz, float dt)
 
 void shell_imu(float ax, float ay, float az, float dt)
 {
-    bool awake = sh.open >= 0 && apps[sh.open].awake;
-    pip_hold_awake(awake || sh.updating);
-    if (!pip_display_on() && lv_screen_active() != sh.pip_scr && !awake && !phone_where()) shell_home(); /* asleep: back to his face */
     pip_shake_ok(sh.open < 0 || !apps[sh.open].imu); /* shaking a die is not shaking him */
     pip_imu(ax, ay, az, dt);
     if (sh.open >= 0 && apps[sh.open].imu) apps[sh.open].imu(ax, ay, az, dt);

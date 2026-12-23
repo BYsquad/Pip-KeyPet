@@ -66,6 +66,7 @@ function Settings() {
         <WireSlider id="bright" label="Яркость" min={10} max={100} step={5} initial={80} formatValue={n => n + '%'}/>
         <WireSwitch id="tapwake" label="Отключить автопробуждение" description="Спящий Пип проснётся после трёх быстрых касаний экрана."/>
         <WireSwitch id="eco" label="Энергосбережение" description="Во сне радио отключается, если нет связи с Android и истекли две минуты ожидания повторного подключения."/>
+        <WireSwitch id="maxsave" label="Максимальная экономия" description="Яркость до 25%, сон через 10 секунд или раньше. Во сне Bluetooth и шагомер отключены. Для пробуждения трижды коснитесь экрана. Обычные настройки сохраняются."/>
       </Section>
       <Section title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">
         <WireSelector id="privacy" label="Что видно на брелоке" initial={1} options={[[1,'Скрывать текст до открытия'],[0,'Показывать сразу'],[2,'Не показывать']]}/>

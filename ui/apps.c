@@ -281,7 +281,7 @@ static void timer_ui_term(void)
 static void timer_ui(lv_timer_t *t)
 {
     (void)t;
-    if (!tm_.open) return;
+    if (!tm_.open || (t && (!tm_.running || !pip_display_on()))) return;
     if (TH_TERMINAL) { timer_ui_term(); return; }
     uint32_t left = timer_left();
     bool fresh = !tm_.running && left == (uint32_t)tm_.minutes * 60000;
@@ -298,7 +298,7 @@ static void timer_watch(lv_timer_t *t) /* runs always: rings even when the app i
         tm_.running = false;
         tm_.left_ms = (uint32_t)tm_.minutes * 60000;
         shell_home();
-        pip_react(PIP_SURPRISED, 4, "time's up");
+        pip_timer_alarm();
     }
 }
 
@@ -1185,7 +1185,7 @@ static void sw_draw_term(void)
 static void sw_draw(lv_timer_t *t)
 {
     (void)t;
-    if (!sw.time) return;
+    if (!sw.time || (t && (!sw.running || !pip_display_on()))) return;
     if (TH_TERMINAL) { sw_draw_term(); return; }
     uint32_t e = sw_elapsed();
     lv_label_set_text_fmt(sw.time, "%02u:%02u", (unsigned)(e / 60000 % 100), (unsigned)(e / 1000 % 60));
@@ -1372,6 +1372,18 @@ static void badge_open(lv_obj_t *scr)
 /* ================= style: pick a theme ================= */
 
 static void style_apply(void *i) { shell_set_theme((int)(intptr_t)i); }
+static const char *saving_label(void)
+{
+    return pip_maxsave_on() ? "Экономия: макс." : pip_eco_setting() ? "Экономия: эко" : "Экономия: выкл.";
+}
+
+static void saving_cycle(lv_event_t *e)
+{
+    if (pip_maxsave_on()) { pip_maxsave(false); pip_eco(false); }
+    else if (pip_eco_setting()) pip_maxsave(true);
+    else pip_eco(true);
+    lv_label_set_text(lv_obj_get_child(lv_event_get_target_obj(e), 0), th_label(saving_label()));
+}
 static void style_pick(lv_event_t *e) { lv_async_call(style_apply, lv_event_get_user_data(e)); } /* after this screen is gone */
 
 /* the themes on offer (some are hidden for now), in order */
@@ -1435,7 +1447,7 @@ static void style_open_term(lv_obj_t *scr)
         st.swatch[k * 3 + 2] = (th_cell_t){397, (int16_t)(y + 11), 9, 22, themes[i].accent};
     }
     th_cells(scr, st.swatch, st.n * 3);
-    th_text_at(scr, th->tiny, th->mute, "лицо пипа не меняется", -1, 331);
+    th_button_at(scr, 90, 291, 286, saving_label(), false, saving_cycle);
     th_footer(scr, TH_UP " применить   " TH_DOWN " назад", 371);
     style_show();
 }
@@ -1445,6 +1457,7 @@ static void style_open(lv_obj_t *scr)
     if (TH_TERMINAL) { style_open_term(scr); return; }
     lv_obj_t *title = th_text(scr, th->body, th->text, "Настройки");
     th_button_at(scr, 113, 92, 240, "Сон", false, sleep_pick);
+    th_button_at(scr, 90, 266, 286, saving_label(), false, saving_cycle);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 50);
     style_list();
     for (int k = 0; k < st.n; k++) {
@@ -2426,15 +2439,18 @@ static void wheel_open(lv_obj_t *scr) { spin_open(scr, true); }
 
 /* ================= the list: the first one sits in the middle of the honeycomb ================= */
 
+static bool timer_running(void) { return tm_.running; }
+static bool stopwatch_running(void) { return sw.running; }
+
 const app_t apps[] = {
     {.id = "clock", .name = "Часы", .icon = ICON_CLOCK, .color = 0x0091FF, .open = clock_open, .close = clock_close},
     {.id = "care", .name = "Пип", .icon = ICON_PIP, .color = 0x00DAC3, .open = care_open, .close = care_close},
     {.id = "qr", .name = "Quick QR", .icon = ICON_QR, .color = 0x48484A, .open = qr_open, .close = qr_close, .awake = true},
     {.id = "badge", .name = "Бейдж", .icon = ICON_BADGE, .color = 0x6D7CFF, .open = badge_open, .button = badge_button, .awake = true},
     {.id = "timer", .name = "Таймер", .icon = ICON_TIMER, .color = 0xFF9230, .open = timer_open, .close = timer_close,
-     .button = timer_button, .awake = true},
+     .button = timer_button, .awake = true, .running = timer_running},
     {.id = "stopwatch", .name = "Секундомер", .icon = ICON_STOPWATCH, .color = 0xFF4245, .open = sw_open, .close = sw_close,
-     .button = sw_button, .awake = true},
+     .button = sw_button, .awake = true, .running = stopwatch_running},
     {.id = "games", .name = "Игры", .icon = ICON_GAME, .color = 0xDB34F2, .open = games_open},
     {.id = "style", .name = "Настройки", .icon = ICON_THEME, .color = 0x3CD3FE, .open = style_open, .button = style_button},
     {.id = "notify", .name = "Уведомления", .icon = ICON_BELL, .color = 0xFF375F, .open = phone_notify_open, .close = phone_notify_close,

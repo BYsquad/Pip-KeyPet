@@ -3,7 +3,14 @@ idf_component_register(SRCS main.c ble.c debug.c android_link.c journal.c ../../
                             ../../ui/theme.c ../../ui/phone.c ../../ui/mic.c ../../ui/maze.c ${THEME_FONTS}
                        INCLUDE_DIRS ../../ui
                        PRIV_REQUIRES app_update bt esp_app_format esp_driver_gpio esp_driver_i2c esp_driver_spi
-                                     esp_driver_usb_serial_jtag esp_lcd esp_partition esp_pm esp_psram esp_timer nvs_flash esp_rom)
+                                     esp_driver_usb_serial_jtag esp_driver_i2s esp_lcd esp_partition esp_pm esp_psram esp_timer nvs_flash esp_rom)
+
+# The shared duplex codec resets channels even when already stopped. Scope the
+# state-aware disable to that driver, without modifying managed components.
+idf_component_get_property(codec_lib espressif__esp_codec_dev COMPONENT_LIB)
+idf_component_get_property(codec_dir espressif__esp_codec_dev COMPONENT_DIR)
+set_property(SOURCE "${codec_dir}/platform/audio_codec_data_i2s.c" TARGET_DIRECTORY ${codec_lib}
+             APPEND PROPERTY COMPILE_DEFINITIONS "i2s_channel_disable=keypet_codec_stop")
 
 if(NOT CONFIG_ESP_WIFI_ENABLED)
     # IDF 6.1.1's Wi-Fi-off stub declares a weak OS adapter object without including its definition on ESP32-S3.

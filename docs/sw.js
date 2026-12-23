@@ -1,6 +1,6 @@
 
 importScripts('./astryx/shell.js');
-const cacheName = 'pip-panel-v8';
+const cacheName = 'pip-panel-v9';
 const shell = ['./index.html', './debug.html', './manifest.webmanifest',
   './icons/pip-192.png', './icons/pip-512.png', './icons/pip-180.png', ...self.pipAstryxAssets];
 const cached = [...shell, './firmware/firmware.js', './vendor/esptool-0.7.1.js'];

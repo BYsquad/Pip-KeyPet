@@ -7,6 +7,7 @@ void android_link_init(void);
 void android_link_poll(bool apple_ready); /* with the UI lock held */
 bool android_link_active(void);
 bool android_link_keep_radio(void);
+bool android_link_updating(void);
 void android_link_forget(void);
 uint16_t android_link_peer(void);
 void android_link_disconnected(uint16_t conn);

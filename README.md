@@ -6,7 +6,7 @@
 *English below.*
 
 Для Android 12 и новее есть [приложение Pip](android/README.md). APK, образ для обновления по Bluetooth
-и комплект прошивки по USB доступны в [пререлизе 1.1.3-rc.9](https://github.com/BYsquad/Pip-KeyPet/releases/tag/v1.1.3-rc.9).
+и комплект прошивки по USB доступны в [пререлизе 1.1.3-rc.10](https://github.com/BYsquad/Pip-KeyPet/releases/tag/v1.1.3-rc.10).
 Настройка USB-шлюза и уведомлений описана в [руководстве веб-панели](docs/pwa-guide.md).
 
 ## Что нужно

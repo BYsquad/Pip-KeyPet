@@ -33,6 +33,7 @@ typedef struct {
     bool (*button)(int id);                               /* may be NULL; true = the app used the side button */
     void (*button_up)(int id);                            /* may be NULL; the key let go (for holding it) */
     bool awake;                                           /* there to be looked at: no falling asleep while it is open */
+    bool (*running)(void);                                /* eco: only hold while timing */
     const char *group;                                    /* NULL: in the menu; else the id of the app that lists it (back goes there) */
 } app_t;
 

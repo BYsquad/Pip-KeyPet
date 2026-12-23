@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
                 if (id == "fruit" || id == "wheel") service?.send("open " + id)
             }
             "diagnostic" -> if (state.linked && !state.savingSettings) diagnosticCommand(payload.optString("command"), state)?.let { service?.send(it) }
-            "display", "power", "eco", "tapwake", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
+            "display", "power", "eco", "maxsave", "tapwake", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
                 savePanelSetting(service, action, payload)
             "enablePush" -> if (!pushEnabled && !pushBusy && pendingPush == null) {
                 val credentials = payload.optString("server").trim() to payload.optString("secret").trim()
