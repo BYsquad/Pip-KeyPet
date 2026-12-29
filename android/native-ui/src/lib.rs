@@ -119,6 +119,13 @@ fn home(s: &V) -> Vec<V> {
     if flag(&s["paired"]) || connected {
         buttons.push(button("Отключить", act("disconnect"), !busy));
     }
+    if let Some(version) = s["previousFirmware"].as_str() {
+        buttons.push(button(
+            format!("Откатить прошивку до {version}"),
+            act("rollback"),
+            connected && flag(&s["phoneReady"]) && !busy && !pending(s),
+        ));
+    }
     if !connected {
         let scanning = flag(&s["scanning"]);
         buttons.push(primary(
@@ -266,6 +273,7 @@ fn display(s: &V) -> Vec<V> {
                     enabled,
                 ),
                 toggle("Отключить автопробуждение", flag(&c["tapwake"]), act("tapwake"), enabled && c.get("tapwake").is_some()),
+                toggle("Звук уведомлений при блокировке", flag(&c["locksound"]), act("locksound"), enabled && c.get("locksound").is_some()),
                 toggle("Энергосбережение", flag(&c["eco"]), act("eco"), enabled && !flag(&c["maxsave"])),
                 toggle("Максимальная экономия", flag(&c["maxsave"]), act("maxsave"), enabled && c.get("maxsave").is_some()),
             ],
@@ -313,6 +321,11 @@ fn profile(s: &V) -> Vec<V> {
             enabled,
         ));
     }
+    sections.push(section(
+        "Сайт Пипа",
+        "Последний QR всегда ведёт на bysquad.github.io/Pip-KeyPet/. Чтобы убрать личный код, очистите адрес и сохраните ссылку.",
+        vec![],
+    ));
     sections
 }
 
@@ -510,7 +523,8 @@ fn updates(s: &V) -> Vec<V> {
                 };
                 let event = json!({"action":action,"tag":tag,"asset":name});
                 let install = if is_app {
-                    button(format!("Скачать APK {tag}"), event, enabled)
+                    let version = name.trim_start_matches("Pip-Android-").trim_end_matches(".apk");
+                    button(format!("Скачать APK {version}"), event, enabled)
                 } else {
                     confirm(
                         &format!("Установить {tag}"),
@@ -581,7 +595,7 @@ fn guide() -> Vec<V> {
                 .flat_map(|tip| {
                     [
                         json!({"kind":"subtitle","label":tip[0]}),
-                        text(tip[1].clone()),
+                        json!({"kind":"instruction","label":tip[1]}),
                     ]
                 })
                 .collect();
@@ -748,6 +762,22 @@ mod tests {
     }
 
     #[test]
+    fn guide_links_resolve_to_visible_sections() {
+        let data = guide_data();
+        for tip in rows(&data["topics"]).flat_map(|topic| rows(&topic[2])) {
+            for part in tip[1].as_str().unwrap().split("](").skip(1) {
+                let (id, _) = part.split_once(')').unwrap();
+                let target = &data["targets"][id];
+                let page = target["page"].as_str().expect(id);
+                let state = json!({"linked":true,"config":{}});
+                let view = render(&state, page, false, &V::Null);
+                assert_eq!(view["page"], page);
+                assert!(rows(&view["items"]).any(|item| item["label"] == target["label"]), "{id}");
+            }
+        }
+    }
+
+    #[test]
     fn device_state_controls_delivery() {
         let linked = json!({"linked":true,"config":{"feat":[1,1,1,0,1,1,1]}});
         let view = render(&linked, "reactions", false, &V::Null);
@@ -773,6 +803,23 @@ mod tests {
         }
         let offline = render(&json!({}), "profile", false, &V::Null);
         assert!(controls(&offline).iter().all(|row| row["kind"] != "input"));
+    }
+
+    #[test]
+    fn lock_sound_requires_support_and_is_independent_of_wake_mode() {
+        for value in [None, Some(0), Some(1)] {
+            let mut cfg = json!({"tapwake":1, "eco":1});
+            if let Some(v) = value {
+                cfg["locksound"] = json!(v);
+            }
+            let frame = render(&json!({"linked":true,"config":cfg}), "display", false, &V::Null);
+            let toggle = controls(&frame).into_iter()
+                .find(|row| row["event"]["action"] == "locksound").unwrap();
+            assert_eq!(toggle["enabled"], value.is_some());
+            assert_eq!(toggle["value"], value == Some(1));
+            assert_eq!(activate(&json!({"event":toggle["event"],"value":true})),
+                       json!({"action":"locksound","value":true}));
+        }
     }
 
     #[test]
@@ -846,6 +893,7 @@ mod android {
             .ok()
             .and_then(|input| serde_json::from_str::<V>(&input.to_string_lossy()).ok())
             .map(|r| match r["op"].as_str() {
+                Some("guideTargets") => guide_data()["targets"].clone(),
                 Some("activate") => activate(&r),
                 _ => render(
                     &r["state"],

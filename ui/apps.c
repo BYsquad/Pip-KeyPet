@@ -421,12 +421,13 @@ static void timer_close(void)
 
 #define QR_COUNT qr.count
 #define QR_PX 240
+#define QR_CAPACITY (PROFILE_LINKS + 1)
 #define QR_TERM 252 /* the terminal's code fills its ink plate, modules in the background colour */
 static struct {
     lv_obj_t *pg[2], *img[2], *service[2], *name[2]; /* two pages: the one up and the one sliding in */
-    lv_obj_t *dots[PROFILE_LINKS], *head, *grid, *screen;
-    th_cell_t pages[PROFILE_LINKS];
-    lv_draw_buf_t *buf[PROFILE_LINKS];   /* every code drawn once: the Telegram plane takes longer than a frame */
+    lv_obj_t *dots[QR_CAPACITY], *head, *grid, *screen;
+    th_cell_t pages[QR_CAPACITY];
+    lv_draw_buf_t *buf[QR_CAPACITY];   /* every code drawn once: the Telegram plane takes longer than a frame */
     lv_timer_t *warm;
     int i, size, dir, theme, cur, rev, count; /* rev: the profile the codes were drawn from */
     uint8_t done, valid;       /* rendered pages and pages with a scannable code */
@@ -475,7 +476,7 @@ static void qr_fill(int p, int i) /* page p shows code i */
     if (valid) lv_obj_remove_flag(qr.img[p], LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(qr.img[p], LV_OBJ_FLAG_HIDDEN);
     if (!valid) {
-        lv_label_set_text(qr.service[p], profile_links() ? "Ссылка не помещается в QR" : "Нет ссылок");
+        lv_label_set_text(qr.service[p], "Ссылка не помещается в QR");
         if (!TH_TERMINAL) lv_label_set_text(qr.name[p], "");
         return;
     }
@@ -495,13 +496,13 @@ static void qr_marks(void) /* where we are: the header and the page cells, or th
         char t[48];
         snprintf(t, sizeof t, "пип-01 // qr %d/%d", qr.i + 1, QR_COUNT);
         lv_label_set_text(qr.head, th_label(t));
-        for (int k = 0; k < PROFILE_LINKS; k++) {
+        for (int k = 0; k < QR_CAPACITY; k++) {
             qr.pages[k].x = SCR / 2 - (QR_COUNT * 11 - 2) / 2 + k * 11;
             qr.pages[k].color = k >= QR_COUNT ? TH_NONE : k == qr.i ? th->text : th->off;
         }
         lv_obj_invalidate(qr.grid);
     } else {
-        for (int k = 0; k < PROFILE_LINKS; k++) {
+        for (int k = 0; k < QR_CAPACITY; k++) {
             lv_obj_set_x(qr.dots[k], SCR / 2 + (int)((k - (QR_COUNT - 1) / 2.0f) * 18));
             if (k >= QR_COUNT) lv_obj_add_flag(qr.dots[k], LV_OBJ_FLAG_HIDDEN);
             else lv_obj_remove_flag(qr.dots[k], LV_OBJ_FLAG_HIDDEN);
@@ -559,10 +560,9 @@ static void qr_sync(void)
 {
     if (qr.rev != profile_rev) qr.done = qr.valid = 0, qr.rev = profile_rev, qr.i = 0;
     qr.count = profile_links();
-    if (!qr.count) qr.count = 1;
     lv_image_set_src(qr.img[0], NULL);
     lv_image_set_src(qr.img[1], NULL);
-    for (int k = QR_COUNT; k < PROFILE_LINKS; k++) {
+    for (int k = QR_COUNT; k < QR_CAPACITY; k++) {
         if (qr.buf[k]) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL;
     }
     if (!qr.warm) qr.warm = lv_timer_create(qr_warm, 60, NULL);
@@ -585,7 +585,7 @@ static void qr_open(lv_obj_t *scr)
     int size = TH_TERMINAL ? QR_TERM : QR_PX;
     if (qr.theme != theme_index() + 1) qr.done = qr.valid = 0, qr.theme = theme_index() + 1;
     if (qr.size != size) {
-        for (int k = 0; k < PROFILE_LINKS; k++) {
+        for (int k = 0; k < QR_CAPACITY; k++) {
             if (qr.buf[k]) lv_draw_buf_destroy(qr.buf[k]), qr.buf[k] = NULL;
         }
         qr.done = qr.valid = 0;
@@ -613,11 +613,11 @@ static void qr_open(lv_obj_t *scr)
     }
     if (TH_TERMINAL) {
         qr.head = th_header(scr, "", 40);
-        for (int k = 0; k < PROFILE_LINKS; k++) qr.pages[k] = (th_cell_t){0, 376, 9, 9, TH_NONE};
-        qr.grid = th_cells(scr, qr.pages, PROFILE_LINKS);
+        for (int k = 0; k < QR_CAPACITY; k++) qr.pages[k] = (th_cell_t){0, 376, 9, 9, TH_NONE};
+        qr.grid = th_cells(scr, qr.pages, QR_CAPACITY);
         th_footer(scr, TH_LEFT " " TH_RIGHT " свайп   " TH_DOWN " назад", 399);
     } else
-        for (int k = 0; k < PROFILE_LINKS; k++)
+        for (int k = 0; k < QR_CAPACITY; k++)
             qr.dots[k] = dot(scr, 0, SCR - 54, 8, th->text);
     qr_sync();
     qr.cur = 0;

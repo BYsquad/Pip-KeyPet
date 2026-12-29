@@ -19,3 +19,23 @@ body {
   .pip-mobile-nav { display: block; }
   .pip-desktop-nav { display: none; }
 }
+
+a.guide-link {
+  color: #1554af;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: .16em;
+}
+a.guide-link:hover { color: #7132ae; }
+.guide-focus {
+  outline: 3px solid #2367d4;
+  outline-offset: 4px;
+  border-radius: 12px;
+  animation: guide-pulse .85s ease-in-out 3;
+}
+@keyframes guide-pulse {
+  50% { outline-color: transparent; background-color: #377bec24; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .guide-focus { animation: guide-pulse 3s step-end 1; }
+}

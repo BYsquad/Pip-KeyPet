@@ -23,7 +23,7 @@ class RustPanelTest {
 
     private fun fixture() = JSONObject("""
         {"appTheme":"system","appVersion":"1.2.0","linked":true,"paired":true,"phoneReady":true,
-        "config":{"ver":"1.2.0","feat":[1,1,1,1,1,1,1],"theme":1,"bright":80,"eco":0,"tapwake":0,"power":30,"privacy":1,
+        "config":{"ver":"1.2.0","feat":[1,1,1,1,1,1,1],"theme":1,"bright":80,"eco":0,"tapwake":0,"locksound":0,"power":30,"privacy":1,
         "first":"Пип","last":"","org":"","links":[["","",""],["","",""],["","",""],["","",""]]},
         "telemetry":{"bat":70,"feat":127,"n":[0.5,0.5,0.5,0.5,0.5]},"moods":[[0,"neutral"],[1,"happy"]],
         "tune":{"urges":[[0,0.1]]},"knobs":[["hyst",0.05,0.0,0.3]],"hasCsv":true,
@@ -116,6 +116,8 @@ class RustPanelTest {
         assertTrue(readLast("eco").getBoolean("value"))
         switch("Отключить автопробуждение").performClick()
         assertTrue(readLast("tapwake").getBoolean("value"))
+        switch("Звук уведомлений при блокировке").performClick()
+        assertTrue(readLast("locksound").getBoolean("value"))
         back()
         click("Звук и реакции")
         for ((i, label) in listOf(3 to "Звук", 0 to "Реакция на тряску", 1 to "Реакция на дыхание",
@@ -172,7 +174,7 @@ class RustPanelTest {
         click("Проверить обновления")
         readLast("checkUpdates")
         click("v1.2.1")
-        click("Скачать APK v1.2.1")
+        click("Скачать APK 1.2.1")
         assertEquals("Pip-Android-1.2.1.apk", readLast("downloadUpdate").getString("asset"))
         click("v1.2.2 · предварительная")
         click("Установить v1.2.2")

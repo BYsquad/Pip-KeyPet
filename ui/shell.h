@@ -44,6 +44,7 @@ void apps_profile_changed(void);
 void apps_init(void);                  /* background work that outlives an open app (the timer) */
 void shell_home(void);                 /* back to Pip */
 bool shell_touch_pressed(bool down, int x, int y); /* consumes wake taps before LVGL sees them */
+bool shell_mic_wanted(void);
 void shell_updating(void);             /* "Обновление" over everything, held lit: the panel is about to flash */
 int64_t shell_local_time(void);        /* seconds, already shifted to the local zone: feed it to gmtime_r */
 void shell_battery(int percent, bool charging); /* from the power chip; -1 = unknown */

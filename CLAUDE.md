@@ -19,16 +19,20 @@ When adding a `ui/*.c` file, add it to both `sim/CMakeLists.txt` (`set(UI ...)`)
 `firmware/main/CMakeLists.txt` (`SRCS`). Fonts in `ui/fonts/font_*_*.c` are globbed: after adding one, re-run cmake
 (`cmake build`, `cmake build-web`, `idf.py reconfigure`).
 
-## Проверки прошивки и клиентов с rc.10
+## Проверки прошивки и клиентов с rc.11
 
 - Для новой платы сверить разметку и активный OTA-слот. Сохранить рабочий образ. Ошибки NVS требуют восстановления без автоматического стирания.
-- `python tools/check_board.py COM3 --version 1.1.3-rc.10` проверяет USB, контрольные суммы и параллельный config без изменения настроек. Указать фактический порт. Ток покоя измерять отдельно без USB-хоста.
+- `python tools/check_board.py COM3 --version 1.1.3-rc.11` проверяет USB, контрольные суммы и параллельный config без изменения настроек. Указать фактический порт. Ток покоя измерять отдельно без USB-хоста.
 - Проверять ручной сон от батареи с отключённым USB. В статистике Пипа нажать «Сон», оставить брелок на 15 минут и разбудить тремя короткими касаниями. Отдельно проверить, что двух касаний и удержания пальца недостаточно.
 - `node --test frontend/panel.test.mjs`, `python -m unittest discover -s tools`, `cargo test --locked --manifest-path android/native-ui/Cargo.toml`, из android выполнить `gradlew :app:testDebugUnitTest :app:assembleDebug`.
 - Сначала дождаться @C. Один BLE-клиент панели на сеанс. Для bat и hist передать положительный номер запроса при journal=1. Принимать только совпадающие @J, проверять число строк и FNV-1a 32 по ASCII с LF. Старые команды без номера завершаются прежним end.
 - Сеанс шлюза меняется при каждом открытии порта. Передавать session при опросе, командах и прошивке. Обновлять шлюз и PWA вместе. Справку синхронизировать в frontend/guide.jsx и android/native-ui/src/guide.json.
 
 ## Проверка автономности
+
+- В ручном сне после завершения жеста и отпускания пальца проверьте два полных окна `perf` по USB. Ожидается `touch_reads=0`. Первое касание приходит по INT, отпускания и серию проверяем каждые 12 мс. Снова проверьте пробуждение от батареи через 15 минут. Сервисный тик LVGL 250 мс нужен для таймера.
+- На неподвижном QR без звука проверьте `pm`. Блокировки `render`, `face`, `transfer` и I²S должны освобождаться между операциями. Сравните p95, пропуски TE и ошибки SPI. Микрофон нужен только на открытой мордочке без перекрывающего окна, при включённой реакции на шум или дуновение и без эко.
+- Настройка `locksound 0|1` передаётся при наличии поля `locksound` в `@C`. Используется бит 2 байта `eco` записи `settings_v1`, размер 12 байт. Проверить чтение старой записи, сохранение после перезапуска, смену эко и «макс.». При `tapwake 1` новое уведомление не включает экран. Сигнал разрешён только при `locksound 1` и включённом звуке. Ручной сон и тихая синхронизация остаются беззвучными. В pipsim использовать `0:w1 0:l1 0:L2 0:z3 5:N1` с `--wav`.
 
 - Сценарии и результаты описаны в [аудите питания](docs/power-audit-rc9.md). В симуляторе сравнить 35 секунд покоя, `0:E1 0:W0.6`, `0:E1 0:w1 0:W0.6` и `0:E2 0:W0.6`. Фиксировать `display`, `steps` и время до затемнения. В эко тряска на мордочке больше не сбрасывает таймер.
 - На брелоке проверить «Настройки» → «Экономия» → «макс.». По USB сохранить и вернуть исходные настройки. Команда `maxsave 1` ограничивает яркость до 25% и тайм-аут до 10 с. `maxsave 0` возвращает выбранные яркость, тайм-аут, эко и способ пробуждения. В @S поле `level` показывает множитель яркости 100, 25 или 0. Для проверки `pm` после засыпания смотреть блокировки render, lit и обоих i2s_driver.
@@ -68,7 +72,7 @@ brightness, theme, features, notification privacy) and flashing with esptool-js 
 pet, settings, bonds - survives). Works as a plain file (`Pip-Windows.bat` / `Pip-Mac.command` / `Pip-Linux.sh` open it
 in Chrome/Edge) and from GitHub Pages. `docs/debug.html` is the developer page (USB/Bluetooth buttons, or served by
 `tools/pipdebug.py`). Board commands for settings: `name first|last|org`, `link i service|handle|url`, `power s`,
-`bright %`, `theme i`, `privacy i`, `feat i 0|1`, `eco 0|1`, `maxsave 0|1`, `tapwake 0|1`. Настройки хранятся в NVS. Ответ на `config` начинается с `@C`.
+`bright %`, `theme i`, `privacy i`, `feat i 0|1`, `eco 0|1`, `maxsave 0|1`, `tapwake 0|1`, `locksound 0|1`. Настройки хранятся в NVS. Ответ на `config` начинается с `@C`.
 При выключенном экране задачи отпускают блокировки процессора, экрана и звука. Датчики опрашиваются раз в 50 мс в обычном сне, 100 мс в эко, 200 или 500 мс при пробуждении только касаниями. Касание вызывает прерывание. BLE использует modem sleep на основном кварце.
 Light sleep isolates pins unless listed in `pm_keep_pins()`; with a USB host on the debug port it never light-sleeps.
 `pm` dumps the sleep locks over USB Serial/JTAG. The console logs frame p50/p95, submitted pixels, SPI and TE
@@ -144,3 +148,18 @@ what was on screen (`pip_frame_worst`; also `fw` in `@S`) — check it after vis
   adding reactions/apps (`app_ids` list).
 - Commit messages in Russian, summary line + short bullet list.
 - macOS `seq 1 0` counts down — careful in shell loops building event strings.
+
+## Quick QR, переходы из справки и Android
+
+- В профиле и протоколе остаются четыре личных ссылки. Сайт https://bysquad.github.io/Pip-KeyPet/ добавляется при показе после всех непустых адресов. Не меняйте регистр пути. После сборки симулятора запустите `./build/profile_test` для всех 16 комбинаций слотов.
+- Общие инструкции находятся в `android/native-ui/src/guide.json`, формат ссылки — `[Название](qr)`. При добавлении цели проверьте `frontend/guide.jsx`, `frontend/site.jsx` и `RustPanel.kt`. Ссылка `#qr` открывает настройки сайта, `pip://open/qr` открывает профиль в Android. Переходы не должны выполнять команды устройства.
+- Проверяйте Android в обычной вкладке и установленной PWA. Должна появляться только страница APK. При выпуске обновите запасную ссылку в AndroidDownload и проверьте её при недоступном API GitHub. После изменений собирайте сайт командой `npm run build` из frontend.
+
+## Обновления Android и откат Пипа
+
+- Для пререлиза rc.11 версии прошивки и панели равны `1.1.3-rc.11`, версия Android — `1.1-rc.11`, `versionCode` — 12. При следующем выпуске обновите также обе версии в запасной ссылке AndroidDownload и оба README.
+- Перед публикацией сравните сертификат APK с предыдущим выпуском через `apksigner verify --print-certs`. Соберите прошивку с `KEYPET_PUBLIC=1`. Сверьте `keypet-c.bin` с `keypet.bin` внутри `keypet-c-usb.zip` и с образом приложения в `docs/firmware/firmware.js`. Адреса всех четырёх частей должны совпадать с `flash_args`.
+
+- Проверяйте версии APK по имени Pip-Android-<версия>.apk, прошивки по тегу GitHub и полю ver из @C. Сравнивайте rc.9 и rc.10 как числа. При запуске сначала предлагайте приложение, затем при актуальном APK и известной версии брелока проверяйте прошивку.
+- На главной предлагайте ближайший более ранний релиз прошивки. Перед записью проверяйте подключение и подтверждение пользователя. При отмене записи дождитесь ответа на текущий пакет, отправьте OTA_ABORT и проверьте otaErase в @C. Значение 1 означает очистку, 0 означает завершение, −1 означает ошибку. При отсутствии поля не подтверждайте удаление. После отправки OTA_FINISH отмена недоступна.
+- На Android проверяйте отказ в разрешении на установку APK, возврат из настроек, отмену загрузки, потерю связи до записи и повторное подключение. После перезапуска Пипа сверяйте версию по @C.

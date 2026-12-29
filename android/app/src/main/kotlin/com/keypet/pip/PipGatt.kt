@@ -115,6 +115,14 @@ internal class PipGatt(
         }
     }
 
+    fun firmwarePriority(active: Boolean) {
+        // A refused priority change must not interrupt an acknowledged OTA transfer.
+        runCatching {
+            gatt.requestConnectionPriority(if (active) BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                else BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
+        }
+    }
+
     suspend fun sendPhone(bytes: ByteArray) = serial.withLock {
         require(bytes.size <= payload) { "Пакет превышает размер Bluetooth-кадра" }
         write(companion, companionRx, bytes)

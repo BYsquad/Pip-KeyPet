@@ -714,6 +714,12 @@ void shell_button_up(int id)
     if (sh.open >= 0 && apps[sh.open].button_up) apps[sh.open].button_up(id);
 }
 
+bool shell_mic_wanted(void)
+{
+    return pip_display_on() && pip_mic_wanted() && !sh.updating && !phone_where() &&
+           sh.open < 0 && lv_screen_active() == sh.pip_scr;
+}
+
 bool shell_gyro_wanted(void)
 {
     return sh.open >= 0 && apps[sh.open].gyro;

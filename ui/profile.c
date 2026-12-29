@@ -2,18 +2,17 @@
 #include "doodle.h"
 #include <string.h>
 
-/* until someone sets their own: an obvious placeholder, and a code that leads to the project */
+static const profile_link_t project = {"GitHub Pages", "Pip-KeyPet", "https://" PROJECT_SITE};
 profile_t profile = {
     .first = "Твоё",
     .last = "Имя",
     .org = "KeyPet",
-    .link = {{"GitHub", "Pip-KeyPet", "https://github.com/NovikovVisuals/Pip-KeyPet"}},
 };
 int profile_rev = 1;
 
 int profile_links(void)
 {
-    int n = 0;
+    int n = 1; /* immutable project page, outside the persisted slots */
     for (int i = 0; i < PROFILE_LINKS; i++) n += profile.link[i].url[0] != 0;
     return n;
 }
@@ -22,7 +21,7 @@ const profile_link_t *profile_link(int i)
 {
     for (int k = 0; k < PROFILE_LINKS; k++)
         if (profile.link[k].url[0] && i-- == 0) return &profile.link[k];
-    return &profile.link[0];
+    return &project;
 }
 
 int profile_brand(const char *url)

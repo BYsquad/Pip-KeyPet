@@ -28,8 +28,8 @@ export function Frame({children, width = '76rem'}) {
   </LayoutContent>}/>;
 }
 
-export function Section({title, description, children}) {
-  return <section><VStack gap={3}>
+export function Section({title, description, children, id}) {
+  return <section id={id}><VStack gap={3}>
     <Divider/>
     <VStack gap={1}><Heading level={2}>{title}</Heading>
       {description && <Text type="supporting">{description}</Text>}

@@ -54,6 +54,7 @@ function resetDevice() {
   generation++;
   bridgeSession = null;
   cfg = null;
+  $('locksound-setting').hidden = true;
   alive = 0;
   timedOut = false;
   clearInterval(retryConfig);
@@ -403,6 +404,8 @@ function fill() {
   $('power').value = [15, 30, 60, 120, 300, 0].includes(cfg.power) ? cfg.power : 30;
   $('bright').value = cfg.bright;
   $('tapwake').checked = !!cfg.tapwake;
+  $('locksound-setting').hidden = cfg.locksound === undefined;
+  $('locksound').checked = !!cfg.locksound;
   $('eco').checked = !!cfg.eco;
   $('maxsave').checked = !!cfg.maxsave;
   $('theme').value = cfg.theme; $('privacy').value = cfg.privacy;
@@ -506,8 +509,8 @@ function setting(id, command, read, toggle = false) {
     } finally { pendingSetting = false; }
   };
 }
-for (const id of ['power', 'bright', 'tapwake', 'eco', 'maxsave', 'theme', 'privacy'])
-  setting(id, id, c => c[id], ['tapwake', 'eco', 'maxsave'].includes(id));
+for (const id of ['power', 'bright', 'tapwake', 'locksound', 'eco', 'maxsave', 'theme', 'privacy'])
+  setting(id, id, c => c[id], ['tapwake', 'locksound', 'eco', 'maxsave'].includes(id));
 for (const [f] of FEATS) setting('f' + f, 'feat ' + f, c => c.feat[f], true);
 
 $('devOn').addEventListener('click', () => sendSetting('dev 1'));

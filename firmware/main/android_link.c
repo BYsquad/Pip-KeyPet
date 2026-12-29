@@ -6,6 +6,8 @@
 #include "board.h"
 #include "phone.h"
 #include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "freertos/task.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -22,7 +24,9 @@ static atomic_uint generation;
 static atomic_bool background;
 static atomic_int reboot_pending;
 static atomic_bool ota_busy;
-bool android_link_updating(void) { return atomic_load(&ota_busy) || atomic_load(&reboot_pending); }
+static atomic_int erase_status;
+int android_link_erase_status(void) { return atomic_load(&erase_status); }
+bool android_link_updating(void) { return android_link_erase_status() == 1 || atomic_load(&ota_busy) || atomic_load(&reboot_pending); }
 static QueueHandle_t events, clock_event;
 static uint16_t shown_peer = BLE_HS_CONN_HANDLE_NONE;
 static unsigned shown_generation;
@@ -65,10 +69,33 @@ void android_link_forget(void) { keep_radio(false); }
 uint16_t android_link_peer(void) { return atomic_load(&peer); }
 bool android_link_active(void) { return android_link_peer() != BLE_HS_CONN_HANDLE_NONE; }
 
+// The host serializes OTA writes. While erasing, no new OTA may reuse this slot.
+static void erase_partial(void *arg)
+{
+    const esp_partition_t *part = arg;
+    size_t sector = part->erase_size;
+    size_t end = (written + sector - 1) / sector * sector;
+    esp_err_t rc = ESP_OK;
+    for (size_t pos = 0; pos < end && rc == ESP_OK; pos += 65536) {
+        size_t left = end - pos;
+        rc = esp_partition_erase_range(part, pos, left < 65536 ? left : 65536);
+        vTaskDelay(1);
+    }
+    atomic_store(&erase_status, rc == ESP_OK ? 0 : -1);
+    vTaskDelete(NULL);
+}
+
 static void abort_update(void)
 {
-    if (target) esp_ota_abort(ota);
+    if (!target) return;
+    const esp_partition_t *part = target;
+    esp_ota_abort(ota);
     target = NULL;
+    if (!written) return;
+    atomic_store(&erase_status, 1);
+    if (part == esp_ota_get_running_partition() || part == esp_ota_get_boot_partition() ||
+        xTaskCreate(erase_partial, "ota_clean", 4096, (void *)part, 3, NULL) != pdPASS)
+        atomic_store(&erase_status, -1);
 }
 
 void android_link_disconnected(uint16_t conn)
@@ -83,11 +110,11 @@ void android_link_disconnected(uint16_t conn)
 
 static int update(const uint8_t *p, uint16_t n)
 {
-    if (atomic_load(&reboot_pending)) return BLE_ATT_ERR_UNLIKELY;
+    if (atomic_load(&reboot_pending) || android_link_erase_status() == 1) return BLE_ATT_ERR_UNLIKELY;
     switch (p[0]) {
     case OTA_BEGIN:
-        if (n != 5) break;
-        abort_update();
+        if (n != 5 || target) break;
+        atomic_store(&erase_status, 0);
         expected = le32(p + 1);
         written = 0;
         target = esp_ota_get_next_update_partition(NULL);

@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 #define PROFILE_LINKS 4
+#define PROJECT_HOST "bysquad.github.io"
+#define PROJECT_PATH "/Pip-KeyPet/"
+#define PROJECT_SITE PROJECT_HOST PROJECT_PATH
 typedef struct { char service[20], handle[48], url[200]; } profile_link_t;
 typedef struct {
     char first[32], last[32], org[24]; /* the badge: two lines and a small one under them */

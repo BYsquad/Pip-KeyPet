@@ -1,6 +1,7 @@
 /* The iPhone apps and overlays, laid out after the "Диагностика" canvas boards (iPhone row).
    The model is filled by the host through phone.h; commands go back through phone_on_command(). */
 #include "phone.h"
+#include "profile.h"
 #include "doodle.h"
 #include "pip.h"
 #include "shell.h"
@@ -381,6 +382,19 @@ const char *phone_where(void) { return ph.pair_o ? "pair" : ph.call_o ? "call" :
 
 /* ================= no phone yet: what the apps show ================= */
 
+static lv_obj_t *site_hint(lv_obj_t *scr, int y)
+{
+    lv_obj_t *box = lv_obj_create(scr);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, SCR, 52);
+    lv_obj_set_y(box, y);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    /* Bypass theme capitalization: GitHub Pages paths are case-sensitive. */
+    lv_label_set_text(th_text_at(box, th->tiny, th->text, "", -1, 0), PROJECT_HOST);
+    lv_label_set_text(th_text_at(box, th->tiny, th->text, "", -1, 23), PROJECT_PATH);
+    return box;
+}
+
 static void offline(lv_obj_t *scr, int icon, const char *name)
 {
     if (!TH_TERMINAL) {
@@ -388,7 +402,8 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
         lv_image_set_src(img, shell_icon(icon));
         lv_obj_align(img, LV_ALIGN_CENTER, 0, -60);
         lv_obj_t *l = th_text(scr, th->small, th->dim, ph.link == PHONE_PAIRING ? "Сверьте код на телефоне" : "Подключите телефон по Bluetooth.\nAndroid: откройте приложение Pip.");
-        lv_obj_align(l, LV_ALIGN_CENTER, 0, 70);
+        lv_obj_align(l, LV_ALIGN_CENTER, 0, 40);
+        site_hint(scr, 326);
         return;
     }
     static const char *const pics[3][10] = {
@@ -405,15 +420,7 @@ static void offline(lv_obj_t *scr, int icon, const char *name)
     th_text_at(scr, th->body, th->text, "нет связи", -1, 214);
     lv_obj_t *l = th_text_at(scr, th->tiny, th->dim, "подключите телефон\nпо bluetooth", -1, 257);
     lv_obj_set_style_text_line_space(l, 4, 0);
-    lv_obj_t *row = lv_obj_create(scr);
-    lv_obj_remove_style_all(row);
-    lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(row, 4, 0);
-    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 319);
-    lv_obj_set_style_text_letter_space(th_text(row, th->tiny, th_mute(), "ожидание пары"), 2, 0);
-    th_cursor(row, 9, 16, th_mute());
+    site_hint(scr, 323);
     footer(scr, TH_DOWN " назад", 393);
 }
 
@@ -671,12 +678,13 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
     if (privacy == PHONE_PRIV_OFF) return;
     if (!ph.notes && !(ph.notes = calloc(MAX_NOTES, sizeof *ph.notes))) return;
     int i = note_find(uid);
-    if (i < 0) { /* newest first; the oldest falls off the end */
+    bool fresh = i < 0;
+    if (fresh) { /* newest first; the oldest falls off the end */
         memmove(&ph.notes[1], &ph.notes[0], sizeof ph.notes[0] * (size_t)(ph.n < MAX_NOTES ? ph.n : MAX_NOTES - 1));
         if (ph.n < MAX_NOTES) ph.n++;
         i = 0;
         if (nt.scr && !nt.detail) nt.focus = nt.focus + 1 < ph.n ? nt.focus + 1 : nt.focus; /* keep the same one in focus */
-        if (!quiet) pip_note();
+        if (!quiet && !pip_touch_wake_only()) pip_note();
     }
     note_t *n = &ph.notes[i];
     n->uid = uid, n->hour = (uint8_t)hour, n->min = (uint8_t)min, n->unread = true;
@@ -686,7 +694,12 @@ void phone_note(uint32_t uid, const char *app, const char *title, const char *te
     copy(n->text, sizeof n->text, n->secret ? "" : text);
     drawable_only(n->app), drawable_only(n->title), drawable_only(n->text);
     if (nt.scr) { if (!nt.detail) nt_build(); }
-    else if (!quiet && !ph.call_o && !ph.pair_o) banner_show(n);
+    else if (!quiet && !ph.call_o && !ph.pair_o) {
+        /* Store locked notifications without creating an invisible banner.
+           voice_say still respects the global mute. Manual sleep stays silent. */
+        if (!pip_touch_wake_only()) banner_show(n);
+        else if (fresh && pip_lock_sound() && !pip_manual_sleeping()) voice_say(VOICE_HM);
+    }
 }
 
 void phone_note_gone(uint32_t uid)
@@ -922,7 +935,7 @@ void phone_volume(float v) /* while the finger is on it ours wins: the phone's e
 
 static bool android_phone;
 static struct {
-    lv_obj_t *status, *action;
+    lv_obj_t *status, *action, *site;
     lv_timer_t *timer;
     uint32_t seconds, at, queried;
     int state;
@@ -959,6 +972,7 @@ static void recorder_refresh(lv_timer_t *timer)
         recorder.state == 1 ? "Готов к записи" : "Разреши запись в Pip";
     lv_label_set_text(recorder.status, th_label(status));
     bool enabled = android_phone && recorder.state != 0 && (!recorder.awaiting || lv_tick_elaps(recorder.at) >= 4000);
+    lv_obj_set_flag(recorder.site, LV_OBJ_FLAG_HIDDEN, android_phone);
     lv_obj_set_flag(recorder.action, LV_OBJ_FLAG_HIDDEN, !enabled);
     lv_label_set_text(lv_obj_get_child(recorder.action, 0), th_label(recorder.state == 2 ? "Остановить" : "Начать запись"));
 }
@@ -978,6 +992,7 @@ void phone_recorder_open(lv_obj_t *scr)
     ph.app = "recorder";
     th_header(scr, "диктофон телефона", 72);
     recorder.status = th_text_at(scr, th->small, th->text, "", -1, 180);
+    recorder.site = site_hint(scr, 320);
     recorder.action = th_button_at(scr, 101, 240, 264, "Начать запись", true, recorder_action);
     recorder.queried = lv_tick_get() - 2000;
     recorder.timer = lv_timer_create(recorder_refresh, 250, NULL);

@@ -17,7 +17,8 @@ internal fun savePanelSetting(service: PipService, action: String, data: JSONObj
             if (seconds !in setOf(0, 15, 30, 60, 120, 300)) return
             service.save(listOf("power $seconds")) { it.optInt("power") == seconds }
         }
-        "eco", "tapwake", "maxsave" -> {
+        "eco", "tapwake", "maxsave", "locksound" -> {
+            if (action == "locksound" && PipService.state.value.config?.has(action) != true) return
             val enabled = data.optBoolean("value")
             val value = if (enabled) 1 else 0
             service.save(listOf("$action $value")) { it.has(action) && it.flag(action) == enabled }

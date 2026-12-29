@@ -1,6 +1,16 @@
 package com.keypet.pip
 
 import android.graphics.BitmapFactory
+import android.content.Intent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -47,6 +57,8 @@ internal object RustPanelEngine {
 
     @JvmStatic private external fun process(input: String): String
 
+    val guideTargets by lazy { JSONObject(process("""{"op":"guideTargets"}""")) }
+
     fun render(snapshot: JSONObject, page: String, unlocked: Boolean, local: JSONObject): JSONObject = JSONObject(
         process(JSONObject().put("state", snapshot).put("page", page).put("unlocked", unlocked).put("local", local).toString())
     )
@@ -63,8 +75,14 @@ private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList
 private fun JSONObject.string(key: String) = if (isNull(key)) "" else optString(key)
 private fun color(hex: String) = Color(android.graphics.Color.parseColor(hex))
 
+private val guideLink = Regex("""\[([^]]+)]\((\w+)\)""")
+
 @Composable
-internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObject) -> Unit, modifier: Modifier = Modifier) {
+internal fun RustPanel(
+    snapshot: JSONObject, dark: Boolean, dispatch: (JSONObject) -> Unit, modifier: Modifier = Modifier,
+    request: Intent? = null, overlay: @Composable () -> Unit = {}, consumed: () -> Unit = {},
+) {
+    var focus by remember { mutableStateOf<Pair<String, String>?>(null) }
     var stack by rememberSaveable { mutableStateOf(arrayListOf("home")) }
     var unlockTaps by remember { mutableIntStateOf(0) }
     var unlocked by rememberSaveable { mutableStateOf(false) }
@@ -99,13 +117,30 @@ internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObjec
     val shape = RoundedCornerShape(theme.getInt("radius").dp)
 
     fun go(page: String, root: Boolean = false) {
+        focus = null
         if (page == stack.last()) return
         dialog = null
         unlockTaps = 0
         stack = if (root) arrayListOf(page) else ArrayList(stack + page)
     }
 
+    fun openGuideTarget(id: String) {
+        val target = RustPanelEngine.guideTargets.optJSONObject(id) ?: return
+        val page = target.getString("page")
+        go(page)
+        focus = page to target.getString("label")
+    }
+
+    LaunchedEffect(request) {
+        val uri = request?.data
+        if (request?.action == Intent.ACTION_VIEW && uri?.scheme == "pip" && uri.host == "open") {
+            openGuideTarget(uri.lastPathSegment.orEmpty())
+        }
+        if (request != null) consumed()
+    }
+
     fun back() {
+        focus = null
         if (camera) dispatch(JSONObject().put("action", "closeCamera"))
         else if (stack.size > 1) stack = ArrayList(stack.dropLast(1))
     }
@@ -113,6 +148,7 @@ internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObjec
     fun deliver(event: JSONObject, value: Any?) {
         val payload = RustPanelEngine.activate(event, state.values(event), value)
         when (payload.getString("action")) {
+            "guideTarget" -> openGuideTarget(payload.getString("id"))
             "navigate" -> go(payload.getString("page"))
             "draft" -> state.put(payload.getString("id"), value, event.opt("base"))
             "local" -> state.local[payload.getString("id")] = payload.get("value")
@@ -146,6 +182,7 @@ internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObjec
     BackHandler(enabled = camera || stack.size > 1, onBack = ::back)
 
     MaterialTheme(colorScheme = colors, shapes = Shapes(medium = RoundedCornerShape(14.dp), large = shape)) {
+        overlay()
         Column(modifier.fillMaxWidth().background(colors.background)) {
             BoxWithConstraints(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.TopCenter) {
                 val maxContent = maxWidth.coerceAtMost(560.dp)
@@ -165,16 +202,35 @@ internal fun RustPanel(snapshot: JSONObject, dark: Boolean, dispatch: (JSONObjec
                             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                     }
                     key(current) {
+                        val list = rememberLazyListState()
+                        val items = view.optJSONArray("items").objects()
+                        val index = items.indexOfFirst { it.string("label") == focus?.second }
+                        val pulse = remember { Animatable(0f) }
+                        LaunchedEffect(focus, index) {
+                            if (focus?.first == current && index >= 0) {
+                                list.scrollToItem(index)
+                                repeat(3) {
+                                    pulse.animateTo(0.22f, tween(260))
+                                    pulse.animateTo(0f, tween(450))
+                                }
+                                focus = null
+                            }
+                        }
                         LazyColumn(
+                            state = list,
                             modifier = Modifier.fillMaxSize().testTag("panel-page"),
                             contentPadding = PaddingValues(start = padding, end = padding, top = 4.dp, bottom = padding),
                             verticalArrangement = Arrangement.spacedBy(gap),
                         ) {
-                            itemsIndexed(view.optJSONArray("items").objects()) { _, item ->
-                                PanelItem(item, state, theme, shape, padding) { event, value ->
-                                    val question = event.optJSONObject("confirm")
-                                    if (question != null) dialog = PanelConfirmation(question, event, value)
-                                    else deliver(event, value)
+                            itemsIndexed(items) { position, item ->
+                                Box {
+                                    PanelItem(item, state, theme, shape, padding) { event, value ->
+                                        val question = event.optJSONObject("confirm")
+                                        if (question != null) dialog = PanelConfirmation(question, event, value)
+                                        else deliver(event, value)
+                                    }
+                                    if (position == index) Box(Modifier.matchParentSize()
+                                        .background(colors.primary.copy(alpha = pulse.value), shape))
                                 }
                             }
                         }
@@ -262,6 +318,20 @@ private fun PanelItem(
         }
         "hero" -> PanelHero(item, theme, shape, padding)
         "text" -> Text(label, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        "instruction" -> Text(buildAnnotatedString {
+            var start = 0
+            for (match in guideLink.findAll(label)) {
+                append(label.substring(start, match.range.first))
+                val (title, id) = match.destructured
+                val style = SpanStyle(color = colors.primary, fontWeight = FontWeight.Bold,
+                    textDecoration = TextDecoration.Underline)
+                withLink(LinkAnnotation.Clickable(id, TextLinkStyles(style)) {
+                    emit(JSONObject().put("action", "guideTarget").put("id", id), null)
+                }) { append("$title 🔗") }
+                start = match.range.last + 1
+            }
+            append(label.substring(start))
+        }, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
         "subtitle" -> Text(label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
         "notice" -> Surface(color = colors.primaryContainer, shape = MaterialTheme.shapes.medium) {
             Text(label, Modifier.fillMaxWidth().padding(12.dp), color = colors.onPrimaryContainer)

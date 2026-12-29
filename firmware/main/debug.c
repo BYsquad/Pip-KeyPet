@@ -10,6 +10,7 @@
                 pool <great> <good> <meh> | set <knob> <v> | feat <f> <0|1> | eco <0|1> | bat [clear] | demo <s> [i ...] | hist | names | tune
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
+#include "android_link.h"
 #include <stdatomic.h>
 #include "journal.h"
 #include "esp_log.h"
@@ -297,16 +298,16 @@ static void json_str(json_buf_t *b, const char *s, size_t max)
 
 static void config(void)
 {
-    const size_t cap = 256 + 6 * sizeof(profile_t);
+    const size_t cap = 320 + 6 * sizeof(profile_t);
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf || !profile_buf) { free(buf); put("@E config-memory\n"); return; }
     json_buf_t b = {buf, 0, cap, false};
     ui_lock();
     profile_t *snapshot = profile_buf;
     *snapshot = profile;
-    append(&b, "@C {\"journal\":1,\"stream\":1,\"maxsave\":%d,\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
-           pip_maxsave_on(), esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_setting(),
-           pip_tap_wake(), theme_index(), phone_privacy(), pip_manual_sleeping());
+    append(&b, "@C {\"journal\":1,\"stream\":1,\"otaErase\":%d,\"maxsave\":%d,\"ver\":\"%s\",\"power\":%d,\"bright\":%d,\"eco\":%d,\"tapwake\":%d,\"locksound\":%d,\"theme\":%d,\"privacy\":%d,\"sleep\":%d,\"feat\":[",
+           android_link_erase_status(), pip_maxsave_on(), esp_app_get_description()->version, pip_power_after(), settings_brightness(), pip_eco_setting(),
+           pip_tap_wake(), pip_lock_sound(), theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
     ui_unlock();
     append(&b, "],\"first\":"); JSON_FIELD(&b, snapshot->first);
@@ -400,6 +401,14 @@ static void command(debug_line_t *input)
     if (!strcmp(c, "names")) { names(); return; }
     if (!strcmp(c, "tune")) { tune(); return; }
     if (!strcmp(c, "config")) { config(); return; }
+    if (!strcmp(c, "locksound")) {
+        if (n != 2 || (strcmp(arg[1], "0") && strcmp(arg[1], "1"))) { put("@E locksound\n"); return; }
+        ui_lock();
+        pip_set_lock_sound(arg[1][0] == '1');
+        ui_unlock();
+        if (!settings_save()) put("@E settings-storage\n");
+        return;
+    }
     if (!strcmp(c, "stream") && destination && n == 2) {
         if (!strcmp(arg[1], "0")) atomic_store(&paused_session, destination);
         else if (!strcmp(arg[1], "1")) { atomic_store(&paused_session, 0); status(); }

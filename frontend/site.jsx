@@ -7,7 +7,7 @@ import {HStack, VStack} from '@astryxdesign/core/Layout';
 import {Frame, Metrics, Navigation, Section, Surface, Wordmark} from './ui.jsx';
 import {Install} from './install.jsx';
 import {Games} from './games.jsx';
-import {Guide, guideTitle} from './guide.jsx';
+import {targets, Guide, guideTitle} from './guide.jsx';
 import {mount} from './mount.jsx';
 import {FEATS, startPanel} from './panel-runtime.js';
 import {fields, progress, boardVersion, FirmwareProgress, WireSelector, WireSlider, WireSwitch, WireText} from './wire.jsx';
@@ -16,7 +16,8 @@ import {Confirmation} from './confirmation.jsx';
 import {Diagnostics} from './debug.jsx';
 import {VersionButton} from './version-button.jsx';
 import {version} from './package.json';
-import {releaseApi, ReleasePicker} from './releases.jsx';
+import pipIcon from '../docs/icons/pip-512.png';
+import {releaseApi, releaseAssets, ReleasePicker} from './releases.jsx';
 
 const pages = [['overview', 'Брелок'], ['settings', 'Настройки'], ['flash', 'Прошивка'], ['games', 'Игры'], ['guide', guideTitle]];
 let panel;
@@ -39,7 +40,7 @@ function Device() {
       </VStack>
       <Metrics items={[[ 'Настроение', '—', 'mood'], ['Батарея', '—', 'bat'], ['Прошивка', '—', 'ver']]}/>
     </VStack></Card>
-    <Section title="Подключение">
+    <Section id="target-home" title="Подключение">
       <Actions>
         <Button id="usb" label="Подключить по USB" variant="primary"/>
         <Button id="ble" label="Подключить по Bluetooth"/>
@@ -60,18 +61,21 @@ function Settings() {
       <Note id="needlink">Подключите Пипа, чтобы прочитать текущие настройки.</Note>
     </VStack>
     <Grid columns={{minWidth: 300, max: 2}} gap={4}>
-      <Section title="Экран и питание">
+      <Section id="target-display" title="Экран и питание">
         <WireSelector id="power" label="Время до сна" initial={30} options={timeout}/>
         <WireSelector id="theme" label="Оформление" initial={1} options={[[1,'Приборка'],[3,'Диагностика']]}/>
         <WireSlider id="bright" label="Яркость" min={10} max={100} step={5} initial={80} formatValue={n => n + '%'}/>
         <WireSwitch id="tapwake" label="Отключить автопробуждение" description="Спящий Пип проснётся после трёх быстрых касаний экрана."/>
+        <div id="locksound-setting" hidden>
+          <WireSwitch id="locksound" label="Звук уведомлений при блокировке" description="При отключённом автопробуждении Пип подаст сигнал без включения экрана. Нужны связь с телефоном и включённый звук."/>
+        </div>
         <WireSwitch id="eco" label="Энергосбережение" description="Во сне радио отключается, если нет связи с Android и истекли две минуты ожидания повторного подключения."/>
         <WireSwitch id="maxsave" label="Максимальная экономия" description="Яркость до 25%, сон через 10 секунд или раньше. Во сне Bluetooth и шагомер отключены. Для пробуждения трижды коснитесь экрана. Обычные настройки сохраняются."/>
       </Section>
-      <Section title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">
+      <Section id="target-privacy" title="Уведомления" description="Подключите iPhone в настройках Bluetooth и подтвердите код верхней кнопкой Пипа.">
         <WireSelector id="privacy" label="Что видно на брелоке" initial={1} options={[[1,'Скрывать текст до открытия'],[0,'Показывать сразу'],[2,'Не показывать']]}/>
       </Section>
-      <Section title="Бейдж">
+      <Section id="target-badge" title="Бейдж">
         <WireText id="first" label="Имя" placeholder="Твоё"/>
         <WireText id="last" label="Фамилия" placeholder="Имя"/>
         <WireText id="org" label="Подпись" placeholder="KeyPet"/>
@@ -83,11 +87,11 @@ function Settings() {
         </VStack></Card>
         <Actions><Button id="saveName" label="Сохранить бейдж" variant="primary"/><Note id="savedName"/></Actions>
       </Section>
-      <Section title="Реакции Пипа">
+      <Section id="target-reactions" title="Реакции Пипа">
         {FEATS.map(([id, label, note]) => <WireSwitch key={id} id={'f' + id} label={label} description={note}/>)}
       </Section>
     </Grid>
-    <Section title="Ссылки Quick QR" description="Пип показывает до четырёх QR-кодов. Переключайте их свайпом.">
+    <Section id="target-qr" title="Ссылки Quick QR" description="Добавьте до четырёх ссылок. Очистите адрес и сохраните, чтобы убрать код. Последний QR всегда ведёт на bysquad.github.io/Pip-KeyPet/.">
       <Grid columns={{minWidth: 240, max: 4}} gap={3}>
         {[0, 1, 2, 3].map(i => <Card key={i} variant="muted"><VStack gap={2}>
           <Heading level={3}>Ссылка {i + 1}</Heading>
@@ -137,7 +141,7 @@ function Flash({active}) {
       .catch(() => { if (!closed) setInstaller(false); });
     return () => { closed = true; };
   }, [active]);
-  return <Section title="Обновление прошивки">
+  return <Section id="target-updates" title="Обновление прошивки">
     <Button label="Проверить обновления" isLoading={loading} isDisabled={writing} onClick={check}/>
     {error && <Note>{error}</Note>}
     <ReleasePicker releases={releases} type="usb" installed={installed}
@@ -187,8 +191,22 @@ function Developer() {
   </Grid>;
 }
 
+const target = location.hash.slice(1);
+const destination = targets.get(target)?.web;
+
 function Site() {
-  const [page, setPage] = useState('overview');
+  const [page, setPage] = useState(destination || 'overview');
+  useEffect(() => {
+    if (!destination) return;
+    const frame = requestAnimationFrame(() => {
+      const section = document.getElementById('target-' + (target === 'power' ? 'display' : target))
+        || document.getElementById('pip-page-' + destination);
+      section.scrollIntoView({block: 'center'});
+      section.classList.add('guide-focus');
+      section.addEventListener('animationend', () => section.classList.remove('guide-focus'), {once: true});
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
   const installed = useSyncExternalStore(boardVersion.subscribe, () => boardVersion.value);
   const [debugEnabled, enableDebug] = useState(false);
   useEffect(() => {
@@ -230,6 +248,34 @@ function Site() {
   </Frame></section><Confirmation/></Surface>;
 }
 
-mount(<Site/>);
-startPwa();
-if (window.PipPwa.active) panel = startPanel(fields, progress);
+function AndroidDownload() {
+  const [apk, setApk] = useState(null);
+  const [checked, setChecked] = useState(false);
+  useEffect(() => {
+    fetch(releaseApi, {signal: AbortSignal.timeout(10000)})
+      .then(response => response.ok ? response.json() : [])
+      .then(data => setApk(releaseAssets(data, 'app')[0]))
+      .catch(() => setApk(null)).finally(() => setChecked(true));
+  }, []);
+  const url = apk?.url || 'https://github.com/BYsquad/Pip-KeyPet/releases/download/v1.1.3-rc.11/Pip-Android-1.1-rc.11.apk';
+  return <Surface><Frame width="32rem">
+    <Wordmark/>
+    <Card variant="yellow" padding={5}><VStack gap={4} hAlign="center">
+      <img src={pipIcon} width="144" height="144" alt="Пип"/>
+      <Heading level={1}>Пип для Android</Heading>
+      <Text>На Android 12 и новее настройте брелок и обновите прошивку по Bluetooth в приложении Pip.</Text>
+      <Button href={checked ? url : undefined} isLoading={!checked} label="Скачать APK" variant="primary" size="lg"/>
+      <Text type="supporting">{apk?.label || (checked ? 'Не удалось проверить обновления. Доступен APK 1.1-rc.11.' : 'Проверяем релизы GitHub…')}</Text>
+      <a className="guide-link" href="https://github.com/BYsquad/Pip-KeyPet/releases">Все релизы GitHub ↗</a>
+      <a className="guide-link" href={'pip://open/' + (targets.has(target) ? target : 'guide')}>Открыть в приложении ↗</a>
+    </VStack></Card>
+  </Frame></Surface>;
+}
+
+if (/Android/i.test(navigator.userAgentData?.platform || '') || /Android/i.test(navigator.userAgent)) {
+  mount(<AndroidDownload/>);
+} else {
+  mount(<Site/>);
+  startPwa(Boolean(destination));
+  if (window.PipPwa.active) panel = startPanel(fields, progress);
+}

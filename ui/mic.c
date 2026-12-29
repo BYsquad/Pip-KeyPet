@@ -1,5 +1,6 @@
 #include "mic.h"
 #include <math.h>
+#include <string.h>
 
 /* dB SPL = dBFS + this. ponytail: a guess from a typical MEMS mic (-26 dBFS at 94 dB SPL) and the gain the
    firmware sets; calibrate against a phone meter app held next to it and change the one number. */
@@ -47,6 +48,6 @@ void mic_feed(const int16_t *s, int n, int rate)
 }
 
 bool mic_on(void) { return m.on; }
-void mic_stop(void) { m.on = m.blowing = false, m.blow_t = 0, m.power = 0, m.db = 0; }
+void mic_stop(void) { memset(&m, 0, sizeof m); }
 float mic_db(void) { return m.db; }
 bool mic_blowing(void) { return m.blowing; }

@@ -81,6 +81,30 @@ test('максимальная экономия требует поддержк�
   assert.equal(p.el('eco').checked, true);
   assert.equal(p.el('bright').value, 50);
 });
+test('звук при блокировке доступен по @C и не меняет режим пробуждения', async () => {
+  const p = panel();
+  const target = p.el('locksound');
+  const row = p.el('locksound-setting');
+  assert.equal(row.hidden, true);
+  target.checked = true;
+  await target.onchange({target});
+  assert.deepEqual(p.sent, []);
+  const cfg = {...JSON.parse(p.config.slice(3)), tapwake:1, locksound:0};
+  p.onLine('@C ' + JSON.stringify(cfg));
+  assert.equal(row.hidden, false);
+  for (const value of [1, 0]) {
+    target.checked = !!value;
+    const saved = target.onchange({target});
+    await flush();
+    assert.deepEqual(p.sent.splice(0), ['locksound ' + value + '\n', 'config\n']);
+    p.onLine('@C ' + JSON.stringify({...cfg, locksound:value}));
+    await saved;
+    assert.equal(target.checked, !!value);
+    assert.equal(p.el('tapwake').checked, true);
+  }
+  p.resetDevice();
+  assert.equal(row.hidden, true);
+});
 test('после паузы телеметрия восстанавливает подключение', () => {
   const p = panel();
   p.onLine('@S {"m":"x"}');

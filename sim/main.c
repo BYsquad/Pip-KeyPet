@@ -24,6 +24,7 @@
                  g<gx>,<gy>,<gz> gyroscope, deg/s, device axes, held until changed
                  Z              "Обновление" on top: the panel is about to flash
                  E<0|1|2>       normal, eco, maximum saving
+                 w<0|1> l<0|1>  triple-tap wake, notification sound when locked
                  z<seconds>     screen timeout
    .png saves the last frame. Prints pip's status at the end. --wav out.wav also records Pip's voice (16 kHz mono). */
 #include "fakephone.h"
@@ -57,6 +58,7 @@ static bool blowing;
 /* the pretend microphone: white noise for the room, plus loud low rumble while someone blows */
 static void fake_mic(float dt)
 {
+    if (!shell_mic_wanted()) { if (mic_on()) mic_stop(); return; }
     if (room_db < 0) return;
     static int16_t buf[4096];
     static float rumble;
@@ -132,6 +134,7 @@ static void run_event(const char *ev)
     else if (ev[0] == 'E') { int mode = atoi(ev + 1); pip_eco(mode == 1); pip_maxsave(mode == 2); }
     else if (ev[0] == 'z') pip_power(atoi(ev + 1));
     else if (ev[0] == 'w') pip_set_tap_wake(atoi(ev + 1) != 0);
+    else if (ev[0] == 'l') pip_set_lock_sound(atoi(ev + 1) != 0);
     else if (ev[0] == 'v') pip_feature(PIP_F_VOICE, atoi(ev + 1) != 0);
     else if (ev[0] == 'Y') shell_set_menu_style((shell_menu_style() + 1) % 3);
     else if (ev[0] == 'H') shell_set_theme(atoi(ev + 1));
@@ -257,7 +260,7 @@ int main(int argc, char **argv)
     int base = pet_mood_why(pip_pet(), 0, &why);
     printf("status: mood=%s reaction=%s steps=%d face_down=%d asleep=%d auto=%d screen=%s theme=%d phone=%s shots=%d base=%s why=%d.%d display=%d eco=%d mic=%d %s\n",
            in.mood, in.reaction, in.steps, in.face_down, in.asleep, in.auto_mood, shell_where(), theme_index(),
-           *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), pip_mic_wanted(),
+           *fake_phone_last() ? fake_phone_last() : "-", fake_phone_shots(), pip_mood_name(base), why.kind, why.which, pip_display_on(), pip_eco_on(), shell_mic_wanted(),
            fake_host_report());
     return pclose(ff) ? 1 : 0;
 }

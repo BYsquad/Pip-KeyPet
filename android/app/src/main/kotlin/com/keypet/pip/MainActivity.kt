@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,10 +32,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
-    private val appVersion by lazy { packageManager.getPackageInfo(packageName, 0).versionName }
-    private var releases by mutableStateOf<JSONArray?>(null)
-    private var releaseBusy by mutableStateOf(false)
-    private var releaseError by mutableStateOf<String?>(null)
+    private val updates by viewModels<Updates>()
     private var requestedAction: String? = null
     private var showCamera by mutableStateOf(false)
     private var lens by mutableIntStateOf(CameraSelector.LENS_FACING_BACK)
@@ -77,7 +75,15 @@ class MainActivity : ComponentActivity() {
         if (uri != null) exportCsv(uri)
     }
 
+    private var guideRequest by mutableStateOf<Intent?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        guideRequest = intent
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (savedInstanceState == null) guideRequest = intent
         super.onCreate(savedInstanceState)
         pushEnabled = PipPush.enabled(this)
         applyTheme(getPreferences(MODE_PRIVATE).getString("theme", "system") ?: "system")
@@ -89,6 +95,11 @@ class MainActivity : ComponentActivity() {
                 Triple(JSONArray(state.moods.map { JSONArray(listOf(it.first, it.second)) }),
                     JSONArray(state.knobs.map { JSONArray(it) }), JSONArray(state.history))
             }
+            val firmware = state.config?.optString("ver").orEmpty()
+            LaunchedEffect(updates.releases, updates.checking, firmware, showCamera, state.progress) {
+                if (!showCamera) updates.offer(state)
+            }
+            val previous = remember(updates.releases, firmware) { updates.rollback(firmware) }
             val snapshot = JSONObject().apply {
                 put("connection", state.connection)
                 put("devices", JSONArray(state.devices))
@@ -101,10 +112,11 @@ class MainActivity : ComponentActivity() {
                 put("config", state.config)
                 put("savingSettings", state.savingSettings)
                 put("appTheme", appTheme)
-                put("appVersion", appVersion)
-                put("releases", releases)
-                put("releaseBusy", releaseBusy)
-                put("releaseError", releaseError)
+                put("appVersion", updates.installed)
+                put("previousFirmware", previous?.version)
+                put("releases", updates.releases)
+                put("releaseBusy", updates.checking)
+                put("releaseError", updates.checkError)
                 put("recorder", recorder)
                 put("telemetry", state.telemetry)
                 put("tune", state.tune)
@@ -128,7 +140,8 @@ class MainActivity : ComponentActivity() {
                         .put("canFlip", controls.canFlip).put("canCapture", controls.canCapture)
                     if (cameraStatus?.toString() != next.toString()) cameraStatus = next
                 }
-                RustPanel(snapshot, dark, ::dispatch, Modifier.fillMaxWidth().weight(1f))
+                RustPanel(snapshot, dark, ::dispatch, Modifier.fillMaxWidth().weight(1f),
+                    guideRequest, overlay = { UpdatePage(updates, state) }) { guideRequest = null }
             }
         }
         if (PipService.savedAddress(this) != null && PipService.active == null && hasBluetooth()) startLink(null)
@@ -209,16 +222,8 @@ class MainActivity : ComponentActivity() {
             "closeCamera" -> closeCamera()
             "flipCamera" -> cameraControls?.flip?.invoke()
             "capture" -> cameraControls?.capture?.invoke()
-            "checkUpdates" -> checkUpdates()
-            "downloadUpdate", "installFirmware" -> {
-                val asset = PipReleases.find(releases, payload.optString("tag"), payload.optString("asset")) ?: return
-                if (action == "downloadUpdate" && asset.isApk) {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(asset.url))) }
-                        .onFailure { releaseError = "На телефоне нет браузера для загрузки APK" }
-                } else if (action == "installFirmware" && !asset.isApk && state.phoneReady) {
-                    service?.updateFirmware(asset)
-                }
-            }
+            "checkUpdates" -> updates.checkUpdates()
+            "downloadUpdate", "installFirmware", "rollback" -> updates.manual(payload, state)
             "exportCsv" -> if (state.batteryCsv != null) csv.launch("pip-battery.csv")
             "loadBattery" -> if (state.linked) service?.loadBattery()
             "clearBattery" -> if (state.linked) service?.send("bat clear")
@@ -229,7 +234,7 @@ class MainActivity : ComponentActivity() {
                 if (id == "fruit" || id == "wheel") service?.send("open " + id)
             }
             "diagnostic" -> if (state.linked && !state.savingSettings) diagnosticCommand(payload.optString("command"), state)?.let { service?.send(it) }
-            "display", "power", "eco", "maxsave", "tapwake", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
+            "display", "power", "eco", "maxsave", "tapwake", "locksound", "feature", "privacy", "badge", "link" -> if (state.linked && service != null && !state.savingSettings)
                 savePanelSetting(service, action, payload)
             "enablePush" -> if (!pushEnabled && !pushBusy && pendingPush == null) {
                 val credentials = payload.optString("server").trim() to payload.optString("secret").trim()
@@ -240,23 +245,6 @@ class MainActivity : ComponentActivity() {
             }
             "testPush" -> pushAction("Тест отправлен в очередь шлюза") { PipPush.test(this) }
             "disablePush" -> pushAction("Push-уведомления выключены") { PipPush.disable(this) }
-        }
-    }
-
-    private fun checkUpdates() {
-        if (releaseBusy) return
-        releaseBusy = true
-        releaseError = null
-        lifecycleScope.launch {
-            try {
-                releases = withContext(Dispatchers.IO) { PipReleases.load() }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                releaseError = e.message ?: "Не удалось получить релизы GitHub"
-            } finally {
-                releaseBusy = false
-            }
         }
     }
 

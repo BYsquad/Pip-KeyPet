@@ -2,15 +2,16 @@
 """Smoke check of the headless simulator: Pip follows the finger and the tilt, stays inside the round screen,
 and every reaction fires from its real input path (touch, accelerometer, buttons).
 Usage: python3 sim/check.py [path/to/pipsim]"""
-import os, re, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile, wave
 from PIL import Image
 
 sim = sys.argv[1] if len(sys.argv) > 1 else "build/pipsim"
 tmp = tempfile.mkdtemp()
 
-def run(events, secs=1.5, name="x", fps=30):
+def run(events, secs=1.5, name="x", fps=30, wav=None):
     path = os.path.join(tmp, name + ".png")
-    out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--fps", str(fps), "--events", events],
+    out = subprocess.run([sim, "--out", path, "--secs", str(secs), "--fps", str(fps), "--events", events,
+                          *(["--wav", wav] if wav else [])],
                          check=True, capture_output=True, text=True).stdout
     status = dict(re.findall(r"(\w+)=(\S*)", "\n".join(out.splitlines()[-2:])))
     # brightness = the strongest channel, so tinted eyes (red rage, green envy) still count as eyes
@@ -59,6 +60,11 @@ _, st = run("0:E1 0.1:V35 0.5:Q", 1.5)
 ok &= check("energy saving: no listening, blowing does nothing", st["reaction"] != "blown" and st["mic"] == "0" and st["eco"] == "1", st)
 _, st = run("0.1:V35", 0.5)
 ok &= check("without it the mic is wanted", st["mic"] == "1" and st["eco"] == "0", st)
+for event in ("P", "oqr", "obadge", "otimer", "orecorder", "omaze", "Z", "L1", "L2 0.4:C1"):
+    _, st = run("0:V35 0.2:" + event + " 0.6:Q", 1.5)
+    ok &= check("mic off outside Pip's face " + event, st["mic"] == "0" and st["reaction"] != "blown", st)
+_, st = run("0:V35 0.2:P 0.8:B 1.3:Q", 2.4)
+ok &= check("mic resumes on the face", st["mic"] == "1" and st["reaction"] == "blown", st)
 
 for mode, display in ((0, "1"), (1, "0"), (2, "0")):
     _, st = run(f"0:E{mode} 0:z15 0:W0.6", 18)
@@ -348,6 +354,21 @@ _, st = run(locked + " 3.4:d233,235 3.48:u 3.6:d233,235 3.68:u 3.8:d233,235 3.88
 ok &= check("triple-tap setting wakes after face-down sleep", st["display"] == "1" and st["asleep"] == "0", st)
 _, st = run("0.05:w1 31:a0,1,0 32:P 32.2:d233,235 32.28:u", 33)
 ok &= check("triple-tap setting blocks pickup and one tap after idle sleep", st["display"] == "0", st)
+
+locked_phone = "0:E1 0:z3 0:w1 0:L2 "
+for mode, audible in [(locked_phone, False), (locked_phone + "0:l1", True),
+                      (locked_phone + "0:l1 0:v0", False), (locked_phone + "0:l1 0:l0", False),
+                      ("0:l1 0:L2 " + manual, False)]:
+    wav = os.path.join(tmp, "locked.wav")
+    _, st = run(mode + " 5:N1", 6, wav=wav)
+    with wave.open(wav, "rb") as audio:
+        audio.setpos(audio.getframerate() * 5)
+        sound = any(audio.readframes(audio.getframerate()))
+    ok &= check("locked notification sound " + mode,
+                sound == audible and st["display"] == "0" and st["screen"] == "pip", st)
+_, st = run(locked_phone + "5:N1 5.2:d233,235 5.28:u 5.4:d233,235 5.48:u 5.6:d233,235 5.68:u"
+            " 6.2:onotify 6.8:P 7.3:P", 8)
+ok &= check("silent notification can be read after unlocking", st["phone"] == "note_dismiss", st)
 
 # themes: picked in the Style app, the list menu, and every app opening in every theme
 _, st = run("0.05:H3 0.2:ostyle 0.5:d233,194 0.55:u 0.9:P", 1.4)

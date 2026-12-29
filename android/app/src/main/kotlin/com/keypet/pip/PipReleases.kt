@@ -2,6 +2,7 @@ package com.keypet.pip
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -19,21 +20,103 @@ internal object PipReleases {
         val url: String get() = "$REPO/releases/download/$tag/$name"
         val isApk: Boolean get() = apkPattern.matches(name)
 
-        fun firmwareBytes(): ByteArray {
-            check(name in firmware && size in 1024..4 * 1024 * 1024) { "Недопустимый размер прошивки" }
-            val image = get(url, size)
-            check(image.size == size) { "Размер файла с GitHub не совпал" }
-            if (digest != null) {
-                val hash = MessageDigest.getInstance("SHA-256").digest(image)
-                    .joinToString("") { "%02x".format(it.toInt() and 255) }
-                check(digest == "sha256:$hash") { "Контрольная сумма прошивки не совпала" }
+        val version get() = if (isApk) name.removePrefix("Pip-Android-").removeSuffix(".apk") else tag.removePrefix("v")
+
+        fun download(output: OutputStream, progress: (Int) -> Unit) {
+            val max = if (isApk) 150 * 1024 * 1024 else 4 * 1024 * 1024
+            check((isApk || name in firmware) && (size in 1024..max || (size == -1 && digest != null))) { "Недопустимый размер файла" }
+            val hash = MessageDigest.getInstance("SHA-256")
+            var expected = size
+            val received = get(url, if (size > 0) size else max, { length ->
+                if (size == -1) {
+                    check(length in 1024..max) { "Не удалось проверить размер файла" }
+                    expected = length
+                }
+            }) { bytes, count, total ->
+                progress((total * 100L / expected).toInt().coerceAtMost(99))
+                hash.update(bytes, 0, count)
+                output.write(bytes, 0, count)
             }
-            return image
+            check(received == expected) { "Размер файла с GitHub не совпал" }
+            if (digest != null) {
+                val actual = hash.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+                check(digest == "sha256:$actual") { "Контрольная сумма файла не совпала" }
+            }
+            progress(100)
         }
     }
 
+    private val versionPattern = Regex("v?([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?(?:-rc[.]([0-9]+))?")
+
+    private data class Version(val major: Int, val minor: Int, val patch: Int, val rc: Int) : Comparable<Version> {
+        override fun compareTo(other: Version) = compareValuesBy(this, other,
+            Version::major, Version::minor, Version::patch, Version::rc)
+    }
+
+    private fun parse(value: String): Version? {
+        val parts = versionPattern.matchEntire(value)?.groupValues ?: return null
+        return Version(parts[1].toIntOrNull() ?: return null, parts[2].toIntOrNull() ?: return null,
+            parts[3].ifEmpty { "0" }.toIntOrNull() ?: return null,
+            parts[4].ifEmpty { Int.MAX_VALUE.toString() }.toIntOrNull() ?: return null)
+    }
+
+    fun select(assets: List<Asset>, installed: String, apk: Boolean, previous: Boolean = false): Asset? {
+        val current = parse(installed) ?: return null
+        return assets.mapNotNull { asset ->
+            if (asset.isApk != apk) return@mapNotNull null
+            val version = parse(asset.version) ?: return@mapNotNull null
+            if (if (previous) version < current else version > current) asset to version else null
+        }.maxWithOrNull(compareBy({ it.second }, { it.first.name == "keypet-c.bin" }))?.first
+    }
+
+    fun assets(releases: JSONArray): List<Asset> = buildList {
+        for (i in 0 until releases.length()) {
+            val release = releases.getJSONObject(i)
+            val files = release.getJSONArray("assets")
+            for (j in 0 until files.length()) {
+                val file = files.getJSONObject(j)
+                add(Asset(release.getString("tag_name"), file.getString("name"), file.getInt("size"),
+                    if (file.isNull("digest")) null else file.getString("digest")))
+            }
+        }
+    }
+
+    private class RateLimit : IllegalStateException("GitHub временно ограничил число запросов. Повторите проверку позже.")
+
+    private fun page(address: String): String {
+        val body = ByteArrayOutputStream()
+        get(address, 2_097_152) { bytes, count, _ -> body.write(bytes, 0, count) }
+        return body.toString("UTF-8")
+    }
+
+    // Public release pages remain available when the anonymous API quota is exhausted.
+    internal fun publicReleases(fetch: (String) -> String): JSONArray {
+        val tags = Regex("""href="/BYsquad/Pip-KeyPet/releases/tag/([^"]+)"""")
+            .findAll(fetch("$REPO/releases")).map { it.groupValues[1] }
+            .filter { it.length <= 64 && tagPattern.matches(it) }.distinct().take(3)
+        val result = JSONArray()
+        for (tag in tags) {
+            val files = JSONArray()
+            val prefix = "/BYsquad/Pip-KeyPet/releases/download/$tag/"
+            for (row in fetch("$REPO/releases/expanded_assets/$tag").split("</li>")) {
+                val name = row.substringAfter("href=\"" + prefix, "").substringBefore('"')
+                if (name !in firmware && !apkPattern.matches(name)) continue
+                val digest = Regex("sha256:[0-9a-f]{64}").find(row)?.value ?: continue
+                files.put(JSONObject().put("name", name).put("size", -1).put("digest", digest))
+            }
+            if (files.length() > 0) result.put(JSONObject().put("tag_name", tag)
+                .put("assets", files).put("prerelease", "-rc." in tag))
+        }
+        if (result.length() == 0) throw RateLimit()
+        return result
+    }
+
     fun load(): JSONArray {
-        val source = JSONArray(get(API, 1_048_576).decodeToString())
+        val source = try {
+            JSONArray(page(API))
+        } catch (_: RateLimit) {
+            return publicReleases(::page)
+        }
         val result = JSONArray()
         for (i in 0 until source.length()) {
             val release = source.optJSONObject(i) ?: continue
@@ -55,23 +138,7 @@ internal object PipReleases {
         return result
     }
 
-    fun find(releases: JSONArray?, tag: String, name: String): Asset? {
-        if (releases == null || tag.length > 64 || !tagPattern.matches(tag) ||
-            (name !in firmware && !apkPattern.matches(name))) return null
-        for (i in 0 until releases.length()) {
-            val release = releases.getJSONObject(i)
-            if (release.getString("tag_name") != tag) continue
-            val assets = release.getJSONArray("assets")
-            for (j in 0 until assets.length()) {
-                val asset = assets.getJSONObject(j)
-                if (asset.getString("name") == name) return Asset(tag, name, asset.getInt("size"),
-                    if (asset.isNull("digest")) null else asset.getString("digest"))
-            }
-        }
-        return null
-    }
-
-    private fun get(address: String, limit: Int): ByteArray {
+    private fun get(address: String, limit: Int, onSize: (Int) -> Unit = {}, consume: (ByteArray, Int, Int) -> Unit): Int {
         val request = URL(address).openConnection() as HttpURLConnection
         request.connectTimeout = 12_000
         request.readTimeout = 20_000
@@ -79,19 +146,21 @@ internal object PipReleases {
         try {
             val status = request.responseCode
             if ((status == 403 && request.getHeaderField("X-RateLimit-Remaining") == "0") || status == 429) {
-                error("GitHub временно ограничил число запросов. Повторите проверку позже.")
+                throw RateLimit()
             }
             check(status == 200) { "GitHub ответил HTTP $status" }
+            onSize(request.contentLength)
             return request.inputStream.use { input ->
-                val output = ByteArrayOutputStream()
+                var total = 0
                 val chunk = ByteArray(8192)
                 while (true) {
                     val count = input.read(chunk)
                     if (count < 0) break
-                    check(output.size() + count <= limit) { "Ответ GitHub превышает ожидаемый размер" }
-                    output.write(chunk, 0, count)
+                    total += count
+                    check(total <= limit) { "Ответ GitHub превышает ожидаемый размер" }
+                    consume(chunk, count, total)
                 }
-                output.toByteArray()
+                total
             }
         } catch (e: IOException) {
             throw IOException("Не удалось связаться с GitHub. Проверьте подключение к интернету и повторите попытку.", e)

@@ -350,11 +350,14 @@ void pip_note(void)
 #define DARK_AGAIN_S 5.0f /* woken by a button while still face down: dark again after this */
 static bool manual_sleep;
 static bool tap_wake;
+static bool lock_sound;
 
 bool pip_display_on(void) { return !manual_sleep && !s.dark; }
 bool pip_manual_sleeping(void) { return manual_sleep; }
 void pip_set_tap_wake(bool on) { tap_wake = on; }
 bool pip_tap_wake(void) { return tap_wake; }
+void pip_set_lock_sound(bool on) { lock_sound = on; }
+bool pip_lock_sound(void) { return lock_sound; }
 bool pip_touch_wake_only(void) { return manual_sleep || ((tap_wake || s.maxsave) && s.dark); }
 
 /* Power: left alone for a while (no touch, no button, not picked up, nothing from the phone) the screen dims, then goes
@@ -716,7 +719,7 @@ static void update(float dt)
     bool ears = hush > 0.4f;
     if (!ears) s.bang_wait = 0;
     if (ears && mic_blowing() && HEARS(PIP_F_BLOW) && !s.pet.asleep) react(PIP_OUCH, 0.6f, "blown"); /* someone blows on him: he screws his eyes up */
-    if (!mic_on()) s.mic_t = 0; /* switched off and on again: the room's level is learnt anew */
+    if (!mic_on()) s.mic_t = s.bang_wait = 0; /* forget pending bangs while capture is off */
     if (mic_on() && HEARS(PIP_F_NOISE)) { /* a bang: far over the room's level, all at once */
         float db = mic_db();
         if ((s.mic_t += dt) < 2) s.room_db = db; /* the meter settles first */

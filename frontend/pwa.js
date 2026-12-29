@@ -1,9 +1,9 @@
 
-export function startPwa() {
+export function startPwa(fromGuide = false) {
   const panel = document.querySelector('[data-panel]');
   const gate = document.getElementById('install-gate');
   const mode = matchMedia('(display-mode: standalone)');
-  const active = navigator.standalone === true || mode.matches;
+  const active = fromGuide || navigator.standalone === true || mode.matches;
   const registration = 'serviceWorker' in navigator && window.isSecureContext
     ? navigator.serviceWorker.register('./sw.js') : Promise.resolve(null);
   registration.catch(console.warn);

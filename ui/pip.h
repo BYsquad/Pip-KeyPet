@@ -43,6 +43,8 @@ void pip_manual_sleep(void);
 bool pip_manual_sleeping(void);
 void pip_set_tap_wake(bool on);
 bool pip_tap_wake(void);
+void pip_set_lock_sound(bool on);
+bool pip_lock_sound(void);
 bool pip_touch_wake_only(void);
 void pip_cancel_taps(void);
 bool pip_sleep_touch(bool down, int x, int y); /* true when three taps wake Pip */
