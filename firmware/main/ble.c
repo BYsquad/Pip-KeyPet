@@ -551,7 +551,7 @@ static int hid_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt 
 }
 
 static int dbg_access(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctxt, void *arg);
-static ble_uuid128_t DBG, DBG_RX, DBG_TX, ANDROID, ANDROID_RX, ANDROID_TX;
+static ble_uuid128_t DBG, DBG_RX, DBG_TX, ANDROID, ANDROID_RX, ANDROID_TX, ANDROID_DATA;
 static uint16_t dbg_tx;
 
 #define HOST_INPUT(id, handle) /* an input report of the computer's service, with its reference (id, input) */             \
@@ -597,7 +597,9 @@ static const struct ble_gatt_svc_def services[] = {
     {.type = BLE_GATT_SVC_TYPE_PRIMARY, .uuid = &ANDROID.u,
      .characteristics = (struct ble_gatt_chr_def[]){
          {.uuid = &ANDROID_RX.u, .access_cb = android_link_write, .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_AUTHEN},
-         {.uuid = &ANDROID_TX.u, .access_cb = android_link_write, .val_handle = &android_link_tx, .flags = BLE_GATT_CHR_F_NOTIFY}, {0}}},
+         {.uuid = &ANDROID_TX.u, .access_cb = android_link_write, .val_handle = &android_link_tx, .flags = BLE_GATT_CHR_F_NOTIFY},
+         {.uuid = &ANDROID_DATA.u, .access_cb = android_link_write, .arg = &ANDROID_DATA,
+          .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_AUTHEN}, {0}}},
     {0},
 };
 
@@ -932,6 +934,21 @@ static int gap_event(struct ble_gap_event *e, void *arg)
         else who_is(c);                         /* a phone or a computer: it says so itself */
         break;
     }
+    case BLE_GAP_EVENT_DATA_LEN_CHG:
+        ESP_LOGI(TAG, "DLE conn=%u tx=%u rx=%u", e->data_len_chg.conn_handle,
+                 e->data_len_chg.max_tx_octets, e->data_len_chg.max_rx_octets);
+        break;
+    case BLE_GAP_EVENT_PHY_UPDATE_COMPLETE:
+        ESP_LOGI(TAG, "PHY conn=%u status=%d tx=%u rx=%u", e->phy_updated.conn_handle,
+                 e->phy_updated.status, e->phy_updated.tx_phy, e->phy_updated.rx_phy);
+        break;
+    case BLE_GAP_EVENT_CONN_UPDATE: {
+        struct ble_gap_conn_desc d;
+        if (!ble_gap_conn_find(e->conn_update.conn_handle, &d))
+            ESP_LOGI(TAG, "conn=%u interval=%u*1.25ms latency=%u mtu=%u",
+                     d.conn_handle, d.conn_itvl, d.conn_latency, ble_att_mtu(d.conn_handle));
+        break;
+    }
     case BLE_GAP_EVENT_REPEAT_PAIRING: { /* the phone forgot us: forget it too and pair again */
         struct ble_gap_conn_desc d;
         if (!ble_gap_conn_find(e->repeat_pairing.conn_handle, &d)) ble_store_util_delete_peer(&d.peer_id_addr);
@@ -1096,6 +1113,7 @@ void ble_start(void)
     uuid(&ANDROID, "50495044-4247-4B45-5950-455400000010");
     uuid(&ANDROID_RX, "50495044-4247-4B45-5950-455400000011");
     uuid(&ANDROID_TX, "50495044-4247-4B45-5950-455400000012");
+    uuid(&ANDROID_DATA, "50495044-4247-4B45-5950-455400000013");
     uuid(&ANCS, "7905F431-B5CE-4E99-A40F-4B1E122D00D0");
     uuid(&ANCS_NS, "9FBF120D-6301-42D9-8C58-25E699A21DBD");
     uuid(&ANCS_CP, "69D1D8F3-45E1-49A8-9821-9BBDFDAAD9D9");

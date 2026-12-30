@@ -15,21 +15,27 @@ internal object PipReleases {
     private val tagPattern = Regex("v?[0-9]+(?:[.][0-9]+){1,2}(?:-[a-zA-Z0-9.]+)?")
     private val apkPattern = Regex("Pip-Android-[0-9]+[.][0-9]+(?:[.][0-9]+)?(?:-rc[.][0-9]+)?[.]apk")
     private val firmware = setOf("keypet-c.bin", "keypet.bin")
+    private val patch = Regex("pip-[0-9a-f]{64}-[0-9a-f]{64}[.]delta")
+    private val hash = Regex("sha256:[0-9a-f]{64}")
+    private fun supported(name: String) = name in firmware || apkPattern.matches(name) || patch.matches(name)
 
     data class Asset(val tag: String, val name: String, val size: Int, val digest: String?) {
         val url: String get() = "$REPO/releases/download/$tag/$name"
         val isApk: Boolean get() = apkPattern.matches(name)
+        val isPatch: Boolean get() = patch.matches(name)
 
         val version get() = if (isApk) name.removePrefix("Pip-Android-").removeSuffix(".apk") else tag.removePrefix("v")
 
         fun download(output: OutputStream, progress: (Int) -> Unit) {
-            val max = if (isApk) 150 * 1024 * 1024 else 4 * 1024 * 1024
-            check((isApk || name in firmware) && (size in 1024..max || (size == -1 && digest != null))) { "Недопустимый размер файла" }
+            val max = (if (isApk) 150 else if (isPatch) 1 else 4) * 1024 * 1024
+            val min = if (isPatch) 65 else 1024
+            check(supported(name) && (!isPatch || hash.matches(digest.orEmpty())) &&
+                (size in min..max || (size == -1 && digest != null))) { "Недопустимый размер файла" }
             val hash = MessageDigest.getInstance("SHA-256")
             var expected = size
             val received = get(url, if (size > 0) size else max, { length ->
                 if (size == -1) {
-                    check(length in 1024..max) { "Не удалось проверить размер файла" }
+                    check(length in min..max) { "Не удалось проверить размер файла" }
                     expected = length
                 }
             }) { bytes, count, total ->
@@ -44,6 +50,15 @@ internal object PipReleases {
             }
             progress(100)
         }
+    }
+
+    // Reverse patches are attached to the newer release, so search across tags.
+    fun delta(assets: List<Asset>, target: Asset, base: String): Asset? {
+        if (target.name !in firmware || !hash.matches(target.digest.orEmpty()) ||
+            !hash.matches("sha256:$base")) return null
+        val name = "pip-$base-${target.digest!!.removePrefix("sha256:")}.delta"
+        return assets.firstOrNull { it.name == name && hash.matches(it.digest.orEmpty()) &&
+            (it.size == -1 || it.size in 65..1_048_576 && (target.size == -1 || it.size < target.size)) }
     }
 
     private val versionPattern = Regex("v?([0-9]+)[.]([0-9]+)(?:[.]([0-9]+))?(?:-rc[.]([0-9]+))?")
@@ -63,7 +78,7 @@ internal object PipReleases {
     fun select(assets: List<Asset>, installed: String, apk: Boolean, previous: Boolean = false): Asset? {
         val current = parse(installed) ?: return null
         return assets.mapNotNull { asset ->
-            if (asset.isApk != apk) return@mapNotNull null
+            if (asset.isPatch || asset.isApk != apk) return@mapNotNull null
             val version = parse(asset.version) ?: return@mapNotNull null
             if (if (previous) version < current else version > current) asset to version else null
         }.maxWithOrNull(compareBy({ it.second }, { it.first.name == "keypet-c.bin" }))?.first
@@ -100,7 +115,7 @@ internal object PipReleases {
             val prefix = "/BYsquad/Pip-KeyPet/releases/download/$tag/"
             for (row in fetch("$REPO/releases/expanded_assets/$tag").split("</li>")) {
                 val name = row.substringAfter("href=\"" + prefix, "").substringBefore('"')
-                if (name !in firmware && !apkPattern.matches(name)) continue
+                if (!supported(name)) continue
                 val digest = Regex("sha256:[0-9a-f]{64}").find(row)?.value ?: continue
                 files.put(JSONObject().put("name", name).put("size", -1).put("digest", digest))
             }
@@ -127,7 +142,7 @@ internal object PipReleases {
             for (j in 0 until rawAssets.length()) {
                 val asset = rawAssets.optJSONObject(j) ?: continue
                 val name = asset.optString("name")
-                if (asset.optString("state") != "uploaded" || (name !in firmware && !apkPattern.matches(name))) continue
+                if (asset.optString("state") != "uploaded" || !supported(name)) continue
                 assets.put(JSONObject().put("name", name).put("state", "uploaded")
                     .put("size", asset.optInt("size")).put("digest", asset.opt("digest")))
             }

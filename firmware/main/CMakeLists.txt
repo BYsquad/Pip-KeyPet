@@ -1,8 +1,8 @@
 file(GLOB THEME_FONTS ${CMAKE_CURRENT_LIST_DIR}/../../ui/fonts/font_*_*.c)
-idf_component_register(SRCS main.c ble.c debug.c android_link.c journal.c ../../ui/face.c ../../ui/imu.c ../../ui/pip.c ../../ui/doodle.c ../../ui/pet.c ../../ui/shell.c ../../ui/apps.c ../../ui/voice.c ../../ui/profile.c
+idf_component_register(SRCS main.c ble.c debug.c android_link.c fast_ota.c journal.c ../../ui/face.c ../../ui/imu.c ../../ui/pip.c ../../ui/doodle.c ../../ui/pet.c ../../ui/shell.c ../../ui/apps.c ../../ui/voice.c ../../ui/profile.c
                             ../../ui/theme.c ../../ui/phone.c ../../ui/mic.c ../../ui/maze.c ${THEME_FONTS}
                        INCLUDE_DIRS ../../ui
-                       PRIV_REQUIRES app_update bt esp_app_format esp_driver_gpio esp_driver_i2c esp_driver_spi
+                       PRIV_REQUIRES app_update bt mbedtls esp_delta_ota esp_app_format esp_driver_gpio esp_driver_i2c esp_driver_spi
                                      esp_driver_usb_serial_jtag esp_driver_i2s esp_lcd esp_partition esp_pm esp_psram esp_timer nvs_flash esp_rom)
 
 # The shared duplex codec resets channels even when already stopped. Scope the

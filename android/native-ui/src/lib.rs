@@ -513,7 +513,7 @@ fn updates(s: &V) -> Vec<V> {
             let tag = string(&release["tag_name"], "");
             for asset in rows(&release["assets"]) {
                 let name = string(&asset["name"], "");
-                if name.ends_with(".apk") != is_app {
+                if name.ends_with(".delta") || name.ends_with(".apk") != is_app {
                     continue;
                 }
                 let action = if is_app {

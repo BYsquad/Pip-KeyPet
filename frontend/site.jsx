@@ -257,7 +257,7 @@ function AndroidDownload() {
       .then(data => setApk(releaseAssets(data, 'app')[0]))
       .catch(() => setApk(null)).finally(() => setChecked(true));
   }, []);
-  const url = apk?.url || 'https://github.com/BYsquad/Pip-KeyPet/releases/download/v1.1.3-rc.11/Pip-Android-1.1-rc.11.apk';
+  const url = apk?.url || 'https://github.com/BYsquad/Pip-KeyPet/releases/download/v1.1.3-rc.12/Pip-Android-1.1-rc.12.apk';
   return <Surface><Frame width="32rem">
     <Wordmark/>
     <Card variant="yellow" padding={5}><VStack gap={4} hAlign="center">
@@ -265,7 +265,7 @@ function AndroidDownload() {
       <Heading level={1}>Пип для Android</Heading>
       <Text>На Android 12 и новее настройте брелок и обновите прошивку по Bluetooth в приложении Pip.</Text>
       <Button href={checked ? url : undefined} isLoading={!checked} label="Скачать APK" variant="primary" size="lg"/>
-      <Text type="supporting">{apk?.label || (checked ? 'Не удалось проверить обновления. Доступен APK 1.1-rc.11.' : 'Проверяем релизы GitHub…')}</Text>
+      <Text type="supporting">{apk?.label || (checked ? 'Не удалось проверить обновления. Доступен APK 1.1-rc.12.' : 'Проверяем релизы GitHub…')}</Text>
       <a className="guide-link" href="https://github.com/BYsquad/Pip-KeyPet/releases">Все релизы GitHub ↗</a>
       <a className="guide-link" href={'pip://open/' + (targets.has(target) ? target : 'guide')}>Открыть в приложении ↗</a>
     </VStack></Card>

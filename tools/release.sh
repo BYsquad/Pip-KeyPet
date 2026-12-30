@@ -9,3 +9,7 @@ cd "$(dirname "$0")/.."
 export KEYPET_PUBLIC=1 # nobody's private extras in it (private/)
 (cd firmware && idf.py -B build-release reconfigure build >/dev/null)
 python tools/pack_firmware.py
+# Upload these assets alongside keypet-c.bin, including the reverse patches.
+patches=$(mktemp -d firmware/build-release/deltas.XXXXXX)
+uv run --python 3.11 --with detools==0.53.1 python tools/ota_delta.py firmware/build-release/keypet.bin --output "$patches"
+echo "Дельты для этого релиза: $patches"

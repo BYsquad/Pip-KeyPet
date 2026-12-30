@@ -11,6 +11,7 @@
                 open <app> | home | btn <0|1> | meet | feed | play | sleep | wake | rare [mood] | game <0 won|1 lost|2 record> */
 #include "board.h"
 #include "android_link.h"
+#include "fast_ota.h"
 #include <stdatomic.h>
 #include "journal.h"
 #include "esp_log.h"
@@ -298,7 +299,7 @@ static void json_str(json_buf_t *b, const char *s, size_t max)
 
 static void config(void)
 {
-    const size_t cap = 320 + 6 * sizeof(profile_t);
+    const size_t cap = 512 + 6 * sizeof(profile_t);
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf || !profile_buf) { free(buf); put("@E config-memory\n"); return; }
     json_buf_t b = {buf, 0, cap, false};
@@ -310,7 +311,9 @@ static void config(void)
            pip_tap_wake(), pip_lock_sound(), theme_index(), phone_privacy(), pip_manual_sleeping());
     for (int f = 0; f < PIP_F_COUNT; f++) append(&b, "%s%d", f ? "," : "", pip_feature_on(f));
     ui_unlock();
-    append(&b, "],\"first\":"); JSON_FIELD(&b, snapshot->first);
+    append(&b, "],\"otaFast\":1,\"otaBase\":\"%s\",\"otaSid\":%u,\"otaPct\":%d,\"first\":",
+           fast_ota_base(), fast_ota_id(), fast_ota_progress());
+    JSON_FIELD(&b, snapshot->first);
     append(&b, ",\"last\":"); JSON_FIELD(&b, snapshot->last);
     append(&b, ",\"org\":"); JSON_FIELD(&b, snapshot->org);
     append(&b, ",\"links\":[");

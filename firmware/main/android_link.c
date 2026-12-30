@@ -1,4 +1,5 @@
 #include "android_link.h"
+#include "fast_ota.h"
 
 #include <stdatomic.h>
 #include <string.h>
@@ -25,8 +26,9 @@ static atomic_bool background;
 static atomic_int reboot_pending;
 static atomic_bool ota_busy;
 static atomic_int erase_status;
-int android_link_erase_status(void) { return atomic_load(&erase_status); }
-bool android_link_updating(void) { return android_link_erase_status() == 1 || atomic_load(&ota_busy) || atomic_load(&reboot_pending); }
+static atomic_bool last_fast;
+int android_link_erase_status(void) { return last_fast ? fast_ota_erase() : atomic_load(&erase_status); }
+bool android_link_updating(void) { return fast_ota_active() || android_link_erase_status() == 1 || atomic_load(&ota_busy) || atomic_load(&reboot_pending); }
 static QueueHandle_t events, clock_event;
 static uint16_t shown_peer = BLE_HS_CONN_HANDLE_NONE;
 static unsigned shown_generation;
@@ -48,6 +50,7 @@ static uint32_t le32(const uint8_t *p)
 
 void android_link_init(void)
 {
+    fast_ota_init();
     events = xQueueCreate(24, sizeof(phone_event_t));
     clock_event = xQueueCreate(1, sizeof(phone_event_t));
     // Background reconnect is a lease, never a permanent override of eco mode.
@@ -87,6 +90,7 @@ static void erase_partial(void *arg)
 
 static void abort_update(void)
 {
+    fast_ota_abort();
     if (!target) return;
     const esp_partition_t *part = target;
     esp_ota_abort(ota);
@@ -111,9 +115,24 @@ void android_link_disconnected(uint16_t conn)
 static int update(const uint8_t *p, uint16_t n)
 {
     if (atomic_load(&reboot_pending) || android_link_erase_status() == 1) return BLE_ATT_ERR_UNLIKELY;
+    if (p[0] >= FAST_BEGIN) {
+        if (target || !fast_ota_receive(p, n)) return BLE_ATT_ERR_UNLIKELY;
+        last_fast = true;
+        return 0;
+    }
+    if (fast_ota_active() && p[0] != OTA_ABORT) {
+        if (p[0] != OTA_FINISH || n != 1) return BLE_ATT_ERR_UNLIKELY;
+        if (!fast_ota_finish()) {
+            fast_ota_abort();
+            return BLE_ATT_ERR_UNLIKELY;
+        }
+        atomic_store(&reboot_pending, 1);
+        return 0;
+    }
     switch (p[0]) {
     case OTA_BEGIN:
         if (n != 5 || target) break;
+        last_fast = false;
         atomic_store(&erase_status, 0);
         expected = le32(p + 1);
         written = 0;
@@ -150,7 +169,6 @@ static int update(const uint8_t *p, uint16_t n)
 int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt *ctx, void *arg)
 {
     (void)attr;
-    (void)arg;
     if (ctx->op != BLE_GATT_ACCESS_OP_WRITE_CHR) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     struct ble_gap_conn_desc remote;
     if (ble_gap_conn_find(conn, &remote) || !remote.sec_state.encrypted || !remote.sec_state.authenticated
@@ -159,10 +177,15 @@ int android_link_write(uint16_t conn, uint16_t attr, struct ble_gatt_access_ctxt
     uint8_t bytes[PACKET_LIMIT];
     uint16_t size = 0;
     if (ble_hs_mbuf_to_flat(ctx->om, bytes, sizeof(bytes), &size) || size == 0) return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+    /* Only block fragments may bypass ATT responses. */
+    if (arg && bytes[0] != FAST_DATA) return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
     if (bytes[0] == LINK && size == 1) {
         if (android_link_active() && conn != android_link_peer()) return BLE_ATT_ERR_INSUFFICIENT_RES;
         atomic_store(&peer, conn);
         keep_radio(true);
+        /* Initiate DLE early, before the phone requests high priority and 2M PHY.
+         * The central may keep shorter packets. Never reject LINK on refusal. */
+        ble_gap_set_data_len(conn, 251, 2120);
         return 0;
     }
     if (conn != android_link_peer()) return BLE_ATT_ERR_INSUFFICIENT_AUTHOR;

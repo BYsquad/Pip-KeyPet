@@ -18,6 +18,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.delay
 
 private fun pipUuid(suffix: String) = UUID.fromString("50495044-4247-4b45-5950-4554000000$suffix")
 private val panel = pipUuid("01")
@@ -26,6 +27,7 @@ private val panelTx = pipUuid("03")
 private val companion = pipUuid("10")
 private val companionRx = pipUuid("11")
 private val companionTx = pipUuid("12")
+private val otaData = pipUuid("13")
 private val cccd = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
 @SuppressLint("MissingPermission")
@@ -41,7 +43,10 @@ internal class PipGatt(
     private val serial = Mutex()
     private var mtu = 23
     private var closed = false
+    var streaming = true
     val payload: Int get() = (mtu - 3).coerceIn(20, 512)
+    val burst: Boolean get() = gatt.getService(companion)?.getCharacteristic(otaData)
+        ?.let { it.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0 } == true
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, state: Int) {
             if (state == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
@@ -121,6 +126,21 @@ internal class PipGatt(
             gatt.requestConnectionPriority(if (active) BluetoothGatt.CONNECTION_PRIORITY_HIGH
                 else BluetoothGatt.CONNECTION_PRIORITY_BALANCED)
         }
+        runCatching {
+            val phy = if (active) BluetoothDevice.PHY_LE_2M_MASK else
+                BluetoothDevice.PHY_LE_2M_MASK or BluetoothDevice.PHY_LE_1M_MASK
+            gatt.setPreferredPhy(phy, phy, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+        }
+    }
+
+    suspend fun sendFragment(bytes: ByteArray, burst: Boolean) = serial.withLock {
+        require(bytes.size <= payload)
+        write(companion, if (burst) otaData else companionRx, bytes, burst)
+    }
+
+    suspend fun requestFast(bytes: ByteArray): Boolean = serial.withLock {
+        require(bytes.size <= payload)
+        write(companion, companionRx, bytes, allowRejection = true)
     }
 
     suspend fun sendPhone(bytes: ByteArray) = serial.withLock {
@@ -165,18 +185,32 @@ internal class PipGatt(
     }
 
     @Suppress("DEPRECATION")
-    private suspend fun write(service: UUID, uuid: UUID, bytes: ByteArray) {
+    private suspend fun write(service: UUID, uuid: UUID, bytes: ByteArray,
+                              burst: Boolean = false, allowRejection: Boolean = false): Boolean {
         val characteristic = characteristic(service, uuid)
-        val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val type = if (burst) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                   else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val started = if (Build.VERSION.SDK_INT >= 33) {
-            gatt.writeCharacteristic(characteristic, bytes, type) == BluetoothStatusCodes.SUCCESS
+            var status = gatt.writeCharacteristic(characteristic, bytes, type)
+            var retry = 0
+            while (status == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY && retry++ < 5) {
+                delay(5L * retry)
+                status = gatt.writeCharacteristic(characteristic, bytes, type)
+            }
+            status == BluetoothStatusCodes.SUCCESS
         } else {
             characteristic.writeType = type
             characteristic.value = bytes
             gatt.writeCharacteristic(characteristic)
         }
         check(started) { "Запись по Bluetooth не началась" }
-        await(Operation.Write)
+        val result = await(Operation.Write, allowFailure = allowRejection)
+        // Only ATT_ERR_UNLIKELY is our explicit NACK. Other failures can leave the
+        // remote state unknown and must not trigger a retry on the same connection.
+        check(result.status == BluetoothGatt.GATT_SUCCESS || result.status == 0x0e) {
+            "Ошибка записи Bluetooth (${result.status})"
+        }
+        return result.status == BluetoothGatt.GATT_SUCCESS
     }
 
     override fun close() {

@@ -53,7 +53,12 @@ internal class Updates @JvmOverloads constructor(
         private set
     private var job: Job? = null
     private var downloadStatus: Transfer? = null
-    private var image: ByteArray? = null
+    private var image: FirmwareTransfer? = null
+    private var base: String? = null
+    var patch by mutableStateOf<Asset?>(null)
+        private set
+    var legacy by mutableStateOf(false)
+        private set
     private var apk: File? = null
 
     init { checkUpdates() }
@@ -90,7 +95,7 @@ internal class Updates @JvmOverloads constructor(
         val back = payload.optString("action") == "rollback"
         val file = if (back) rollback(state.config?.optString("ver").orEmpty())
             else assets.firstOrNull { it.tag == payload.optString("tag") && it.name == payload.optString("asset") }
-        if (file != null) open(file, state, back)
+        if (file != null && !file.isPatch) open(file, state, back)
     }
 
     private fun open(file: Asset, state: PanelState, back: Boolean = false) {
@@ -99,6 +104,9 @@ internal class Updates @JvmOverloads constructor(
         selected = file
         target = state.pairedAddress
         fromVersion = state.config?.optString("ver")
+        base = state.config?.takeIf { state.fastLink && it.optInt("otaFast") == 1 }?.optString("otaBase")
+        patch = PipReleases.delta(assets, file, base.orEmpty())
+        legacy = false
         previous = back
     }
 
@@ -120,8 +128,15 @@ internal class Updates @JvmOverloads constructor(
         apk = null
     }
 
+    fun useFullImage() {
+        if (progress != null) return
+        patch = null
+        legacy = true
+    }
+
     fun download() {
         val file = selected ?: return
+        val candidate = patch
         if (progress != null) return
         progress = 0
         error = null
@@ -160,9 +175,21 @@ internal class Updates @JvmOverloads constructor(
                             throw e
                         }
                     } else {
-                        val bytes = ByteArrayOutputStream()
-                        transfer(file, bytes, report)
-                        null to bytes.toByteArray()
+                        fun fetch(asset: Asset): ByteArray {
+                            val bytes = ByteArrayOutputStream()
+                            transfer(asset, bytes, report)
+                            ensureActive()
+                            return bytes.toByteArray()
+                        }
+                        val delta = if (candidate == null) null else try {
+                            FirmwareTransfer(fetch(candidate), requireNotNull(base), file.digest, file.size)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            withContext(Dispatchers.Main) { patch = null; progress = 0 }
+                            null
+                        }
+                        null to (delta ?: FirmwareTransfer(fetch(file), legacy = legacy))
                     }
                 }
                 apk = result.first
@@ -184,12 +211,13 @@ internal class Updates @JvmOverloads constructor(
 
     fun connected(state: PanelState) = state.phoneReady && state.linked && state.updateReady &&
         state.config != null && state.config.optString("ver") == fromVersion &&
+        (patch == null || state.fastLink && state.config.optString("otaBase") == base) &&
         (target == null || state.pairedAddress == target)
 
     fun flash() {
         val bytes = image ?: return
         val state = PipService.state.value
-        if (connected(state) && PipService.active?.updateFirmware(bytes) == true) {
+        if (connected(state) && PipService.active?.updateFirmware(bytes, selected?.version.orEmpty()) == true) {
             writing = true
             image = null
             error = null
@@ -246,13 +274,21 @@ internal fun UpdatePage(model: Updates, state: PanelState) {
                 }, style = MaterialTheme.typography.headlineMedium)
                 val version = if (apk) model.installed else model.fromVersion ?: "—"
                 Text("Версия $version → ${asset.version}", style = MaterialTheme.typography.titleLarge)
+                if (!apk && !writing) {
+                    val delta = model.patch
+                    Text(if (delta != null) "Только изменения" +
+                        (if (delta.size > 0) " · ${(delta.size + 1023) / 1024} КиБ" else "")
+                        else if (model.legacy) "Полный образ · совместимый режим" else "Полный образ")
+                    if (state.fastLink && state.config?.optInt("otaFast") == 1 && !model.legacy && progress == null)
+                        TextButton(model::useFullImage) { Text("Выбрать полный образ в совместимом режиме") }
+                }
                 if (!apk && !writing) Text(if (model.connected(state))
                     "Пип подключён. Зарядите брелок и держите его рядом до перезагрузки."
                     else "Подключите Пипа к телефону по Bluetooth на главной странице. Затем откройте «Ещё» → «Обновления».")
                 if (apk) Text("После скачивания откроется установщик Android. Если потребуется, разрешите установку из этого источника и вернитесь в Pip.")
                 val percent = if (writing) state.progress else progress
                 if (percent != null) {
-                    Text((if (writing) "Запись прошивки" else "Скачивание") + " · $percent%")
+                    Text((if (writing) "Обновление" else "Скачивание") + " · $percent%")
                     LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
                 }
                 model.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

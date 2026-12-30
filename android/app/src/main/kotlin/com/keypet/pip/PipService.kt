@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -52,6 +53,7 @@ internal data class PanelState(
     val linked: Boolean = false,
     val phoneReady: Boolean = false,
     val updateReady: Boolean = false,
+    val fastLink: Boolean = false,
     val config: JSONObject? = null,
     val savingSettings: Boolean = false,
     val telemetry: JSONObject? = null,
@@ -132,7 +134,8 @@ class PipService : Service() {
     private var lastRow = 0L
     private var configReply: CompletableDeferred<JSONObject>? = null
     private var upgrading = false
-    private var cancelRequested = false
+    @Volatile private var cancelRequested = false
+    private var pendingVersion: Pair<String, String>? = null
     private var otaId = 0L
     private val commands = Mutex()
     private val visibilityChanged = Channel<Unit>(Channel.CONFLATED)
@@ -335,10 +338,9 @@ class PipService : Service() {
                     link.open()
                     check(session === link)
                     prefs.edit().putString("address", address).apply()
-                    mutable.update { it.copy(linked = true, updateReady = link.hasCompanion) }
+                    mutable.update { it.copy(linked = true, updateReady = link.hasCompanion, fastLink = link.payload >= 77) }
                     connection("Пип подключён")
                     sync = launch {
-                        var streaming = true
                         while (isActive) {
                             if (!upgrading && transfer == null) {
                                 try {
@@ -346,15 +348,15 @@ class PipService : Service() {
                                         if (upgrading || transfer != null || session !== link) return@withLock
                                         val visible = panelVisible
                                         val cfg = mutable.value.config
-                                        if (cfg?.optInt("stream") == 1 && streaming != visible) {
+                                        if (cfg?.optInt("stream") == 1 && link.streaming != visible) {
                                             link.sendPanel(if (visible) "stream 1" else "stream 0")
-                                            streaming = visible
+                                            link.streaming = visible
                                         }
                                         if (visible || cfg == null) {
                                             val fresh = readConfig(link)
-                                            if (fresh.optInt("stream") == 1 && streaming && !panelVisible) {
+                                            if (fresh.optInt("stream") == 1 && link.streaming && !panelVisible) {
                                                 link.sendPanel("stream 0")
-                                                streaming = false
+                                                link.streaming = false
                                             }
                                         }
                                     }
@@ -389,7 +391,7 @@ class PipService : Service() {
                             }
                             link.enablePhone()
                             sendClock(link)
-                            mutable.update { it.copy(phoneReady = true, message = null) }
+                            mutable.update { it.copy(phoneReady = true) }
                             PhoneCompanion.listener?.sync()
                         } catch (e: TimeoutCancellationException) {
                             mutable.update { it.copy(message = "Сопряжение не завершилось") }
@@ -411,11 +413,11 @@ class PipService : Service() {
                     sync?.cancel()
                     if (session === current) {
                         session = null
-                        mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, config = null,
+                        mutable.update { it.copy(linked = false, phoneReady = false, updateReady = false, fastLink = false, config = null,
                             telemetry = null, tune = null, moods = emptyList(), knobs = emptyList(), history = emptyList()) }
                         PipRecorder.active?.stopSelf()
                         PhoneCompanion.listener?.resetLink()
-                        configReply?.cancel()
+                        configReply?.completeExceptionally(IllegalStateException("Связь с Пипом прервалась"))
                         finishTransfer()
                     }
                     current?.let { runCatching { it.close() } }
@@ -540,7 +542,18 @@ class PipService : Service() {
         val body = line.substring(3)
         when (line.take(2)) {
             "@C" -> json(body)?.takeIf { it.has("links") && it.has("feat") }?.let { config ->
+                // The old application can still answer config for 1.5 s after FINISH.
+                val firstAfterConnect = mutable.value.config == null
                 mutable.update { it.copy(config = config) }
+                pendingVersion?.let { (address, version) ->
+                    if (firstAfterConnect && !upgrading && address == mutable.value.pairedAddress) {
+                        pendingVersion = null
+                        val actual = config.optString("ver")
+                        if (actual == version) report("Прошивка $version установлена")
+                        else mutable.update { it.copy(progress = null,
+                            message = "Пип сообщил версию $actual. Ожидалась $version.") }
+                    }
+                }
                 configReply?.complete(config)
             }
             "@S" -> json(body)?.let { data -> mutable.update { it.copy(telemetry = data) } }
@@ -614,27 +627,82 @@ class PipService : Service() {
         }
     }
 
-    internal fun updateFirmware(image: ByteArray): Boolean {
+    private fun otaProgress(percent: Int, stage: String) {
+        if (cancelRequested || (mutable.value.progress == percent && mutable.value.message == stage)) return
+        mutable.update { it.copy(progress = percent, message = stage) }
+        refreshNotification()
+    }
+
+    private suspend fun sendFast(link: PipGatt, file: FirmwareTransfer, id: Int) {
+        val stage = if (file.delta) "Передача изменений" else "Передача прошивки"
+        val burst = link.burst
+        otaProgress(0, stage)
+        withContext(Dispatchers.IO) {
+            file.sendBlocks(id, link.payload, burst, { cancelRequested }, link::sendFragment, link::requestFast) { pct ->
+                if (mutable.value.progress != pct) withContext(Dispatchers.Main.immediate) { otaProgress(pct, stage) }
+            }
+        }
+        if (cancelRequested) return
+        link.sendPhone(packet(39, id))
+        val deadline = android.os.SystemClock.elapsedRealtime() + 120_000L
+        while (!cancelRequested) {
+            delay(400)
+            if (cancelRequested) return
+            val cfg = readConfig(link)
+            check(cfg.optInt("otaSid") == id) { "Сеанс обновления изменился" }
+            val pct = cfg.optInt("otaPct", -1)
+            check(pct in 0..100) { "Не удалось восстановить прошивку. Выберите полный образ." }
+            if (pct == 100) return
+            otaProgress(60 + pct * 39 / 100, if (file.delta) "Восстановление и запись" else "Запись прошивки")
+            check(android.os.SystemClock.elapsedRealtime() < deadline) { "Пип не завершил запись вовремя" }
+        }
+    }
+
+    internal fun updateFirmware(file: FirmwareTransfer, version: String): Boolean {
+        val image = file.bytes
         val link = session ?: return false
+        val source = mutable.value.config?.optString("ver") ?: return false
         if (!mutable.value.phoneReady || upgrading || transfer != null || mutable.value.savingSettings) return false
         upgrading = true
+        pendingVersion = null
         cancelRequested = false
         otaId = System.currentTimeMillis()
         mutable.update { it.copy(progress = 0, canCancelFirmware = true, message = "Запись прошивки") }
         refreshNotification()
         scope.launch {
             var begun = false
+            var finishing = false
             try {
                 commands.withLock {
                     check(session === link && mutable.value.phoneReady && transfer == null) { "Соединение изменилось" }
-                    check(image.size >= 1024 && image[0].toInt() and 255 == 0xe9 && image[12] == 9.toByte() && image[13] == 0.toByte() &&
+                    val config = readConfig(link)
+                    check(config.optString("ver") == source) { "Версия Пипа изменилась. Выберите обновление заново." }
+                    val fast = !file.legacy && config.optInt("otaFast") == 1 &&
+                        config.optString("otaBase").length == 64 && link.payload >= 77
+                    check(config.optInt("otaErase") != 1) { "Дождитесь очистки запасного слота" }
+                    check(!file.delta || fast && file.base == config.optString("otaBase")) {
+                        "Прошивка Пипа изменилась. Выберите обновление заново."
+                    }
+                    check(file.delta || image.size >= 1024 && image[0].toInt() and 255 == 0xe9 && image[12] == 9.toByte() && image[13] == 0.toByte() &&
                         image.copyOfRange(80, 87).decodeToString() == "keypet\u0000") { "GitHub вернул неподходящий образ для ESP32‑S3" }
+                    if (config.optInt("stream") == 1 && link.streaming) {
+                        link.sendPanel("stream 0")
+                        link.streaming = false
+                    }
+                    if (cancelRequested) {
+                        mutable.update { it.copy(progress = null, message = "Запись отменена до передачи данных") }
+                        return@withLock
+                    }
                     link.firmwarePriority(true)
                     connection("Обновляем Пипа")
-                    link.sendPhone(packet(32, image.size))
+                    val id = kotlin.random.Random.nextInt(1, Int.MAX_VALUE)
+                    val staged = fast && link.requestFast(file.begin(id))
+                    check(!file.delta || staged) { "Пип не принял дельту. Выберите полный образ в совместимом режиме." }
+                    if (!staged) link.sendPhone(packet(32, image.size))
                     begun = true
+                    if (staged) sendFast(link, file, id)
                     var offset = 0
-                    while (offset < image.size && !cancelRequested) {
+                    while (!staged && offset < image.size && !cancelRequested) {
                         val end = minOf(image.size, offset + link.payload - 5)
                         link.sendPhone(packet(33, offset) + image.copyOfRange(offset, end))
                         offset = end
@@ -653,22 +721,39 @@ class PipService : Service() {
                     }
                     mutable.update { it.copy(canCancelFirmware = false, message = "Проверка образа") }
                     refreshNotification()
+                    finishing = true
+                    pendingVersion = mutable.value.pairedAddress?.let { it to version }
                     link.sendPhone(packet(34))
                     report("Пип проверил образ и перезагружается")
                     mutable.update { it.copy(progress = 100) }
                 }
             } catch (e: Exception) {
                 if (e is CancellationException && e !is TimeoutCancellationException) throw e
-                if (begun) runCatching { link.sendPhone(packet(35)) }
+                val cleanup = if (begun && !finishing) {
+                    mutable.update { it.copy(canCancelFirmware = false) }
+                    runCatching { abortFirmware(link) }.getOrDefault("Очистка не подтверждена.")
+                } else null
+                if (finishing) {
+                    // A missing FINISH reply may mean the device already rebooted.
+                    // Never send ABORT here. Read the actual version on reconnect.
+                    link.close()
+                }
                 mutable.update { it.copy(progress = null, canCancelFirmware = false) }
-                report(if (cancelRequested) "Связь прервалась. Очистка не подтверждена." else e.message ?: "Обновление прервалось")
-                if (session === link) connection("Пип подключён")
+                report(when {
+                    finishing -> "Нет подтверждения установки. Проверяем версию после подключения."
+                    cancelRequested -> cleanup ?: "Связь прервалась. Очистка не подтверждена."
+                    else -> listOfNotNull(e.message ?: "Обновление прервалось", cleanup).joinToString(" ")
+                })
+                if (session === link && !link.disconnected.isCompleted) connection("Пип подключён")
             } finally {
                 if (session === link) link.firmwarePriority(false)
                 val reconcile = upgrading && session === link && mutable.value.progress != 100
                 upgrading = false
                 if (active === this@PipService) refreshNotification(mutable.value.message ?: mutable.value.connection)
-                if (reconcile) PhoneCompanion.listener?.sync()
+                if (reconcile) {
+                    visibilityChanged.trySend(Unit)
+                    PhoneCompanion.listener?.sync()
+                }
             }
         }
         return true
